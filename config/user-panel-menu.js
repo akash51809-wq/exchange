@@ -29,7 +29,6 @@ const USER_PANEL_MENU = [
     { label: 'Allowed Denomination', path: '/seller/allowed-denomination' },
   ] },
   { label: 'User Report', path: '/report', icon: 'fa fa-bar-chart', items: [
-    { label: 'Account Statement', path: '/report/account-statement' },
     { label: 'Fund Order', path: '/report/fund-order' },
     { label: 'Login & IP Log', path: '/report/ip-log' },
   ] },
@@ -88,7 +87,6 @@ function getUserPanelMenu(walletMode = 'single') {
     ] },
     { label: 'Account', path: '#', icon: 'fa fa-university', items: accountItems },
     { label: 'User Report', path: '/report', icon: 'fa fa-bar-chart', items: [
-      { label: 'Account Statement', path: '/report/account-statement' },
       { label: 'Fund Order', path: '/report/fund-order' },
       { label: 'Login & IP Log', path: '/report/ip-log' },
     ] },

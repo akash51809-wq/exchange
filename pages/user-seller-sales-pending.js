@@ -46,10 +46,10 @@ module.exports = function createUserSellerSalesPendingPage({ db, formatMinorUnit
     const add = (val) => { values.push(val); return `$${values.length}`; };
 
     if (fromDate) {
-      conditions.push(`r.created_at >= ${add(`${fromDate} 00:00:00+05:30`)}`);
+      conditions.push(`COALESCE(r.request_received_at, r.created_at) >= ${add(`${fromDate} 00:00:00+05:30`)}`);
     }
     if (toDate) {
-      conditions.push(`r.created_at <= ${add(`${toDate} 23:59:59.999+05:30`)}`);
+      conditions.push(`COALESCE(r.request_received_at, r.created_at) <= ${add(`${toDate} 23:59:59.999+05:30`)}`);
     }
     if (numberFilter) {
       conditions.push(`(r.mobile_number LIKE ${add(`%${numberFilter}%`)} OR r.idempotency_key LIKE ${add(`%${numberFilter}%`)})`);
@@ -59,10 +59,11 @@ module.exports = function createUserSellerSalesPendingPage({ db, formatMinorUnit
       SELECT r.id, r.user_id, r.seller_user_id, r.mobile_number, r.mobile_ciphertext,
              r.operator_name, r.circle_name, r.amount_minor, r.seller_margin_minor,
              r.status, r.idempotency_key, r.provider_reference, r.with_gst,
+             COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) AS actual_received_at,
              r.created_at
       FROM recharge_orders r
       WHERE ${conditions.join(' AND ')}
-      ORDER BY r.created_at DESC
+      ORDER BY COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) DESC, r.created_at DESC, r.id DESC
       LIMIT 100
     `;
 
@@ -86,7 +87,7 @@ module.exports = function createUserSellerSalesPendingPage({ db, formatMinorUnit
       return `
         <tr>
           <td class="text-center font-weight-bold text-muted">${idx + 1}</td>
-          <td class="small text-muted font-monospace" style="white-space:nowrap;">${escapeHtml(formatDateTime(row.created_at))}</td>
+          <td class="small text-muted font-monospace" style="white-space:nowrap;">${escapeHtml(formatDateTime(row.actual_received_at || row.created_at))}</td>
           <td class="font-monospace small font-weight-bold text-primary" title="${escapeHtml(row.id)}">
             ${escapeHtml(row.id.slice(0, 13))}...
             <div class="small text-muted font-monospace">Ref: ${escapeHtml(row.idempotency_key || '-')}</div>

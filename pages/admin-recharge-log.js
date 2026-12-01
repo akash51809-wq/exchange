@@ -224,7 +224,7 @@ module.exports = function createAdminRechargeLogPage({
       LEFT JOIN seller_api_settings s_api ON s_api.id = r.seller_api_id
       LEFT JOIN recharge_disputes d ON d.order_id = r.id
       ${whereClause}
-      ORDER BY r.created_at DESC
+      ORDER BY COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) DESC, r.created_at DESC, r.id DESC
       ${limitClause}
     `;
 
