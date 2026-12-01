@@ -307,6 +307,7 @@ const {
   sendAdminPendingRechargeReportPage,
   sendAdminLiveRechargeReportPage,
   handleGetLiveRechargeData,
+  handleMarkSuccess,
   handleMarkFailed,
   handleUpdateOpeId,
   handleResendCallback,
@@ -1994,7 +1995,7 @@ async function registerUser(request, response) {
   // Send Welcome Message via Notification Template & Credentials dispatch
   const requestHost = request.headers['x-forwarded-host'] || request.headers.host || 'exchange.easyrechargesolution.com';
   const requestProto = request.headers['x-forwarded-proto'] || (IS_PRODUCTION ? 'https' : 'http');
-  const loginUrl = `${requestProto}://${requestHost}/admin/login`;
+  const loginUrl = `${requestProto}://${requestHost}/user/login`;
 
   try {
     await sendNotificationEvent({
@@ -2076,7 +2077,7 @@ async function registerUser(request, response) {
     message: 'Account created successfully! Your User ID and password have been sent to your WhatsApp and Email.',
     userId: credentials.userId,
     companyName: credentials.businessName,
-    redirect: '/admin/login?userId=' + encodeURIComponent(credentials.userId),
+    redirect: '/user/login?userId=' + encodeURIComponent(credentials.userId),
   });
 }
 
@@ -4077,7 +4078,7 @@ const AUTH_CLIENT_JS = `
         if (byId('created-user-id')) byId('created-user-id').textContent = result.userId;
         if (byId('created-password')) byId('created-password').innerHTML = '<span class="text-success"><i class="fa fa-lock mr-1"></i> Sent on WhatsApp and Email</span>';
         if (byId('credentials-warning')) byId('credentials-warning').textContent = result.message;
-        if (byId('created-login-link')) byId('created-login-link').href = '/admin/login?userId=' + encodeURIComponent(result.userId);
+        if (byId('created-login-link')) byId('created-login-link').href = '/user/login?userId=' + encodeURIComponent(result.userId);
         message('Account created successfully!', false);
       } catch (error) {
         message(error.message, true);
@@ -7739,6 +7740,16 @@ async function handleRequest(request, response) {
         if (!admin) throw httpError('login required', 401);
         if (admin.role !== 'admin') throw httpError('admin access required', 403);
         await handleGetLiveRechargeData(request, response);
+        statusCode = response.statusCode || 200;
+        return;
+      }
+      if (url.pathname === '/api/admin/recharge-report/mark-success') {
+        checkSameOrigin(request);
+        const admin = await getSession(request);
+        if (!admin) throw httpError('login required', 401);
+        if (admin.role !== 'admin') throw httpError('admin access required', 403);
+        const input = await readJson(request);
+        await handleMarkSuccess(request, response, input, admin);
         statusCode = response.statusCode || 200;
         return;
       }

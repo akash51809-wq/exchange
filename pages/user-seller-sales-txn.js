@@ -94,10 +94,10 @@ module.exports = function createUserSellerSalesTxnPage({ db, formatMinorUnits, d
     const add = (value) => { values.push(value); return `$${values.length}`; };
 
     if (filters.fromDate) {
-      conditions.push(`r.created_at >= ${add(`${filters.fromDate} 00:00:00+05:30`)}`);
+      conditions.push(`COALESCE(r.request_received_at, r.created_at) >= ${add(`${filters.fromDate} 00:00:00+05:30`)}`);
     }
     if (filters.toDate) {
-      conditions.push(`r.created_at <= ${add(`${filters.toDate} 23:59:59.999+05:30`)}`);
+      conditions.push(`COALESCE(r.request_received_at, r.created_at) <= ${add(`${filters.toDate} 23:59:59.999+05:30`)}`);
     }
     if (filters.status && ['successful', 'pending', 'failed', 'refunded'].includes(filters.status)) {
       conditions.push(`r.status = ${add(filters.status)}`);
@@ -133,7 +133,7 @@ module.exports = function createUserSellerSalesTxnPage({ db, formatMinorUnits, d
       LEFT JOIN users u ON u.id = r.user_id
       LEFT JOIN seller_api_settings sapi ON sapi.id = r.seller_api_id
       WHERE ${conditions.join(' AND ')}
-      ORDER BY r.created_at DESC
+      ORDER BY COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) DESC, r.created_at DESC, r.id DESC
       ${limitClause}
     `;
 

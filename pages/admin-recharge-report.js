@@ -96,7 +96,8 @@ module.exports = function createAdminRechargeReportPage({
       const opeId = row.provider_reference || '-';
       const systemRechargeId = 'RCH-' + row.id.slice(0, 8).toUpperCase();
       const amountFormatted = (Number(amtMinor) / 100).toFixed(2);
-      const isSuccess = row.status === 'successful';
+      const isPending = row.status === 'pending' || row.status === 'processing' || row.status === 'in_process';
+      const canFail = row.status === 'successful' || isPending;
 
       const amtNum = Number(amtMinor || 0n);
       const buyerMarginAmt = (Number(row.margin_minor || 0) / 100).toFixed(2);
@@ -117,13 +118,13 @@ module.exports = function createAdminRechargeReportPage({
               <span class="badge badge-light border text-monospace font-weight-bold py-1 px-1" style="font-size:10.5px;letter-spacing:0.3px;" title="${row.id}">
                 ${systemRechargeId}
               </span>
-              <button class="btn btn-xs btn-outline-secondary ml-1 py-0 px-1 border-0" onclick="navigator.clipboard.writeText('${row.id}')" title="Copy Full UUID">
+              <button type="button" class="btn btn-xs btn-outline-secondary ml-1 py-0 px-1 border-0 btn-copy-uuid" data-copy="${row.id}" title="Copy Full UUID">
                 <i class="fa fa-copy" style="font-size:10px;"></i>
               </button>
             </div>
           </td>
           <td>
-            <span class="font-weight-bold text-dark d-block" style="font-size:11px;">${formatDateTime(row.created_at)}</span>
+            <span class="font-weight-bold text-dark d-block" style="font-size:11px;white-space:nowrap;">${formatDateTime(row.actual_received_at || row.created_at)}</span>
             <span class="badge badge-pill badge-primary-light text-primary border font-weight-bold mt-1" style="font-size:9.5px;background:#eef2ff;">
               ⏱️ ${durationSec}
             </span>
@@ -166,9 +167,16 @@ module.exports = function createAdminRechargeReportPage({
           </td>
           <td class="text-center">
             <div class="d-flex align-items-center justify-content-center" style="gap: 4px;">
+              ${isPending ? `
+                <button type="button" class="btn-action-icon btn-act-success btn-action-success"
+                        data-id="${row.id}" data-ref="${escapeHtml(row.idempotency_key)}" data-ope="${escapeHtml(row.provider_reference || '')}"
+                        title="Mark Pending as Success &amp; Settle">
+                  <i class="fa fa-check"></i>
+                </button>
+              ` : ''}
               <button type="button" class="btn-action-icon btn-act-fail btn-action-fail"
                       data-id="${row.id}" data-ref="${escapeHtml(row.idempotency_key)}"
-                      title="Mark as Fail &amp; Refund Buyer" ${isSuccess ? '' : 'disabled'}>
+                      title="Mark as Fail &amp; Refund Buyer" ${canFail ? '' : 'disabled'}>
                 <i class="fa fa-times"></i>
               </button>
               <button type="button" class="btn-action-icon btn-act-dispute btn-action-dispute"
@@ -201,6 +209,39 @@ module.exports = function createAdminRechargeReportPage({
    */
   function renderModalsHtml() {
     return `
+    <!-- Modal: Mark Pending as Success -->
+    <div class="modal fade" id="modalSuccessOrder" tabindex="-1" role="dialog" aria-hidden="true">
+      <div class="modal-dialog modal-dialog-centered" role="document">
+        <div class="modal-content">
+          <div class="modal-header bg-success text-white">
+            <h5 class="modal-title font-weight-bold"><i class="fa fa-check-circle mr-1"></i> Mark Recharge as Success</h5>
+            <button type="button" class="close text-white" data-dismiss="modal" aria-label="Close">&times;</button>
+          </div>
+          <div class="modal-body">
+            <p class="text-dark font-weight-bold mb-2">Confirm manual settlement of this Pending recharge as SUCCESS?</p>
+            <div class="alert alert-info small py-2">
+              <i class="fa fa-info-circle mr-1"></i> Buyer margin will be credited to Buyer wallet and net sales amount will be credited to Seller wallet immediately.
+            </div>
+            <div class="form-group">
+              <label class="font-weight-bold small text-muted">Operator Ref ID (opt_id) (Optional)</label>
+              <input type="text" id="successOrderOpeId" class="form-control text-monospace" placeholder="Enter Operator Transaction / RRN ID">
+            </div>
+            <div class="form-group mb-0">
+              <label class="font-weight-bold small text-muted">Remark / Confirmation Note</label>
+              <input type="text" id="successOrderReason" class="form-control" placeholder="e.g. Verified successful on operator portal">
+            </div>
+            <input type="hidden" id="successOrderId">
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-dismiss="modal">Cancel</button>
+            <button type="button" class="btn btn-success font-weight-bold" id="btnConfirmSuccessOrder">
+              <i class="fa fa-check mr-1"></i> Confirm &amp; Settle Success
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Modal: Fail Order -->
     <div class="modal fade" id="modalFailOrder" tabindex="-1" role="dialog" aria-hidden="true">
       <div class="modal-dialog modal-dialog-centered" role="document">
@@ -318,10 +359,69 @@ module.exports = function createAdminRechargeReportPage({
       $('.modal').on('show.bs.modal', function() { isModalOpen = true; });
       $('.modal').on('hidden.bs.modal', function() { isModalOpen = false; });
 
+      // 0. Copy Full UUID
+      $(document).on('click', '.btn-copy-uuid', function() {
+        const txt = String($(this).attr('data-copy') || '');
+        if (!txt) return;
+        const btn = $(this);
+        const done = () => {
+          btn.html('<i class="fa fa-check text-success" style="font-size:10px;"></i>');
+          setTimeout(() => btn.html('<i class="fa fa-copy" style="font-size:10px;"></i>'), 1200);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(txt).then(done).catch(() => {});
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = txt;
+          document.body.appendChild(ta);
+          ta.select();
+          try { document.execCommand('copy'); done(); } catch (_) {}
+          document.body.removeChild(ta);
+        }
+      });
+
+      // 0b. Mark Pending as Success
+      $(document).on('click', '.btn-action-success', function() {
+        const orderId = $(this).attr('data-id');
+        const refId = $(this).attr('data-ref') || '';
+        const opeId = $(this).attr('data-ope') || '';
+        $('#successOrderId').val(orderId);
+        $('#successOrderOpeId').val(opeId === '-' ? '' : opeId);
+        $('#successOrderReason').val('Manually cleared as SUCCESS by Administrator (Ref: ' + refId + ')');
+        $('#modalSuccessOrder').modal('show');
+      });
+
+      $('#btnConfirmSuccessOrder').on('click', async function() {
+        const orderId = $('#successOrderId').val();
+        const opeId = $('#successOrderOpeId').val().trim();
+        const reason = $('#successOrderReason').val().trim();
+        const btn = $(this);
+        if (btn.prop('disabled')) return;
+        btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin mr-1"></i> Settling...');
+
+        try {
+          const res = await fetch('/api/admin/recharge-report/mark-success', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ orderId, opeId, reason }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Failed to settle transaction.');
+          alert('✓ ' + data.message);
+          $('#modalSuccessOrder').modal('hide');
+          location.reload();
+        } catch (err) {
+          alert('Error: ' + err.message);
+          btn.prop('disabled', false).html('<i class="fa fa-check mr-1"></i> Confirm &amp; Settle Success');
+        }
+      });
+
       // 1. Fail Order
       $(document).on('click', '.btn-action-fail', function() {
-        const orderId = $(this).data('id');
-        const refId = $(this).data('ref');
+        if ($(this).prop('disabled')) return;
+        const orderId = $(this).attr('data-id');
+        const refId = $(this).attr('data-ref') || '';
         $('#failOrderId').val(orderId);
         $('#failOrderReason').val('Failed by Administrator (Ref: ' + refId + ')');
         $('#modalFailOrder').modal('show');
@@ -331,6 +431,7 @@ module.exports = function createAdminRechargeReportPage({
         const orderId = $('#failOrderId').val();
         const reason = $('#failOrderReason').val().trim();
         const btn = $(this);
+        if (btn.prop('disabled')) return;
         btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin mr-1"></i> Processing...');
 
         try {
@@ -347,15 +448,14 @@ module.exports = function createAdminRechargeReportPage({
           location.reload();
         } catch (err) {
           alert('Error: ' + err.message);
-        } finally {
           btn.prop('disabled', false).html('<i class="fa fa-check mr-1"></i> Confirm &amp; Refund Buyer');
         }
       });
 
       // 2. Update Ope ID
       $(document).on('click', '.btn-action-update-ope', function() {
-        const orderId = $(this).data('id');
-        const currentOpe = $(this).data('ope') || '';
+        const orderId = $(this).attr('data-id');
+        const currentOpe = $(this).attr('data-ope') || '';
         $('#updateOpeOrderId').val(orderId);
         $('#updateOpeIdVal').val(currentOpe === '-' ? '' : currentOpe);
         $('#modalUpdateOpe').modal('show');
@@ -365,6 +465,7 @@ module.exports = function createAdminRechargeReportPage({
         const orderId = $('#updateOpeOrderId').val();
         const opeId = $('#updateOpeIdVal').val().trim();
         const btn = $(this);
+        if (btn.prop('disabled')) return;
         btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin mr-1"></i> Saving...');
 
         try {
@@ -378,7 +479,8 @@ module.exports = function createAdminRechargeReportPage({
           if (!res.ok) throw new Error(data.error || 'Failed to update Ope ID.');
           alert('✓ ' + data.message);
           $('#modalUpdateOpe').modal('hide');
-          $('tr[data-order-id="' + orderId + '"] .ope-cell').text(opeId || '-');
+          $('tr[data-order-id="' + orderId + '"] .ope-cell').text(opeId || '-').attr('title', opeId || '-');
+          $('tr[data-order-id="' + orderId + '"] .btn-action-update-ope').attr('data-ope', opeId || '');
         } catch (err) {
           alert('Error: ' + err.message);
         } finally {
@@ -388,8 +490,9 @@ module.exports = function createAdminRechargeReportPage({
 
       // 3. Resend Callback
       $(document).on('click', '.btn-action-resend-cb', async function() {
-        const orderId = $(this).data('id');
+        const orderId = $(this).attr('data-id');
         const btn = $(this);
+        if (btn.prop('disabled')) return;
         if (!confirm('Are you sure you want to resend the callback webhook to the buyer?')) return;
 
         btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i>');
@@ -406,13 +509,13 @@ module.exports = function createAdminRechargeReportPage({
         } catch (err) {
           alert('Callback Error: ' + err.message);
         } finally {
-          btn.prop('disabled', false).html('<i class="fa fa-paper-plane"></i> CB');
+          btn.prop('disabled', false).html('<i class="fa fa-paper-plane"></i>');
         }
       });
 
       // 4. View Recharge Log Waterfall
       $(document).on('click', '.btn-action-log', async function() {
-        const orderId = $(this).data('id');
+        const orderId = $(this).attr('data-id');
         $('#rechargeLogBody').html('<div class="text-center py-5"><i class="fa fa-spinner fa-spin fa-2x text-primary"></i><div class="mt-2 text-muted font-weight-bold">Loading full lifecycle transaction log...</div></div>');
         $('#modalRechargeLog').modal('show');
 
@@ -455,23 +558,23 @@ module.exports = function createAdminRechargeReportPage({
                 dataHtml = '<div class="mb-1"><strong class="text-dark">Payload / Data:</strong><pre class="p-2 rounded bg-dark text-light mt-1 mb-0" style="font-size:11.5px;max-height:160px;overflow-y:auto;font-family:SFMono-Regular,Consolas,monospace;white-space:pre-wrap;word-break:break-all;">' + escapeHtml(stepItem.data) + '</pre></div>';
               }
 
-              lifecycleCardsHtml += '\n' +
-                '<div class="card mb-3 shadow-sm border" style="border-left: 5px solid ' + stepBorder + ' !important;">\n' +
-                '  <div class="card-header bg-light py-2 d-flex justify-content-between align-items-center">\n' +
-                '    <div class="font-weight-bold" style="font-size:13.5px;">\n' +
-                '      <i class="fa ' + stepIcon + ' mr-1 text-primary"></i> ' + escapeHtml(stepItem.title) + '\n' +
-                '    </div>\n' +
-                '    <div>\n' +
-                '      <span class="badge ' + (stepItem.badge || 'badge-secondary') + ' mr-2" style="font-size:11px;">' + escapeHtml(stepItem.status || '') + '</span>\n' +
-                '      <small class="text-muted font-monospace"><i class="fa fa-clock-o mr-1"></i>' + escapeHtml(stepItem.time || '-') + '</small>\n' +
-                '    </div>\n' +
-                '  </div>\n' +
-                '  <div class="card-body p-3" style="font-size:12px;">\n' +
-                '    ' + summaryHtml + '\n' +
-                '    ' + urlHtml + '\n' +
-                '    ' + dataHtml + '\n' +
-                '  </div>\n' +
-                '</div>\n';
+              lifecycleCardsHtml +=
+                '<div class="card mb-3 shadow-sm border" style="border-left: 5px solid ' + stepBorder + ' !important;">' +
+                '  <div class="card-header bg-light py-2 d-flex justify-content-between align-items-center">' +
+                '    <div class="font-weight-bold" style="font-size:13.5px;">' +
+                '      <i class="fa ' + stepIcon + ' mr-1 text-primary"></i> ' + escapeHtml(stepItem.title) +
+                '    </div>' +
+                '    <div>' +
+                '      <span class="badge ' + (stepItem.badge || 'badge-secondary') + ' mr-2" style="font-size:11px;">' + escapeHtml(stepItem.status || '') + '</span>' +
+                '      <small class="text-muted font-monospace"><i class="fa fa-clock-o mr-1"></i>' + escapeHtml(stepItem.time || '-') + '</small>' +
+                '    </div>' +
+                '  </div>' +
+                '  <div class="card-body p-3" style="font-size:12px;">' +
+                '    ' + summaryHtml +
+                '    ' + urlHtml +
+                '    ' + dataHtml +
+                '  </div>' +
+                '</div>';
             });
           }
 
@@ -486,95 +589,92 @@ module.exports = function createAdminRechargeReportPage({
               typeBadge = '<span class="badge badge-warning text-dark px-2 py-1 font-weight-bold" style="background:#f59e0b;">Dispute</span>';
             }
 
-            rowsHtml += '\n' +
-              '<tr class="align-middle">\n' +
-              '  <td class="font-weight-bold text-dark font-monospace" style="font-size:12px;vertical-align:middle;">' + escapeHtml(item.recharge_id || '-') + '</td>\n' +
-              '  <td class="text-center" style="width:36px;vertical-align:middle;">\n' +
-              '    <button type="button" class="btn btn-xs btn-outline-danger rounded-circle p-0 toggle-log-detail" style="width:20px;height:20px;line-height:18px;" data-target="#detail-row-' + idx + '" title="Toggle Request / Response">\n' +
-              '      <i class="fa fa-minus-circle"></i>\n' +
-              '    </button>\n' +
-              '  </td>\n' +
-              '  <td class="text-monospace font-weight-bold" style="font-size:11.5px;vertical-align:middle;">' + escapeHtml(item.client_id || '') + '</td>\n' +
-              '  <td style="vertical-align:middle;">' + typeBadge + '</td>\n' +
-              '  <td class="small font-monospace" style="font-size:11px;vertical-align:middle;">\n' +
-              '    <div class="font-weight-bold text-dark">' + escapeHtml(item.req_time || '-') + '</div>\n' +
-              '    <div class="text-muted">' + escapeHtml(item.resp_time || '-') + '</div>\n' +
-              '  </td>\n' +
-              '</tr>\n' +
-              '<tr id="detail-row-' + idx + '" class="log-detail-row">\n' +
-              '  <td colspan="5" class="p-2 bg-light border-top-0">\n' +
-              '    <div class="border rounded p-2 bg-white" style="font-size:11.5px;line-height:1.5;word-break:break-all;font-family:SFMono-Regular,Consolas,monospace;">\n' +
-              '      <div class="font-weight-bold text-dark mb-1"><i class="fa fa-exchange text-primary mr-1"></i> Request/Response</div>\n' +
-              '      <div class="mb-1"><strong class="text-dark">URL:</strong> <span class="text-primary">' + escapeHtml(item.url || '-') + '</span></div>\n' +
-              '      <div class="mb-1"><strong class="text-dark">RequestData:</strong> <span class="text-secondary">' + escapeHtml(item.request_data || '-') + '</span></div>\n' +
-              '      <div><strong class="text-dark">Response:</strong> <span class="text-dark font-weight-bold">' + escapeHtml(item.response_data || '-') + '</span></div>\n' +
-              '    </div>\n' +
-              '  </td>\n' +
-              '</tr>\n';
+            rowsHtml +=
+              '<tr class="align-middle">' +
+              '  <td class="font-weight-bold text-dark font-monospace" style="font-size:12px;vertical-align:middle;">' + escapeHtml(item.recharge_id || '-') + '</td>' +
+              '  <td class="text-center" style="width:36px;vertical-align:middle;">' +
+              '    <button type="button" class="btn btn-xs btn-outline-danger rounded-circle p-0 toggle-log-detail" style="width:20px;height:20px;line-height:18px;" data-target="#detail-row-' + idx + '" title="Toggle Request / Response">' +
+              '      <i class="fa fa-minus-circle"></i>' +
+              '    </button>' +
+              '  </td>' +
+              '  <td class="text-monospace font-weight-bold" style="font-size:11.5px;vertical-align:middle;">' + escapeHtml(item.client_id || '') + '</td>' +
+              '  <td style="vertical-align:middle;">' + typeBadge + '</td>' +
+              '  <td class="small font-monospace" style="font-size:11px;vertical-align:middle;">' +
+              '    <div class="font-weight-bold text-dark">' + escapeHtml(item.req_time || '-') + '</div>' +
+              '    <div class="text-muted">' + escapeHtml(item.resp_time || '-') + '</div>' +
+              '  </td>' +
+              '</tr>' +
+              '<tr id="detail-row-' + idx + '" class="log-detail-row">' +
+              '  <td colspan="5" class="p-2 bg-light border-top-0">' +
+              '    <div class="border rounded p-2 bg-white" style="font-size:11.5px;line-height:1.5;word-break:break-all;font-family:SFMono-Regular,Consolas,monospace;">' +
+              '      <div class="font-weight-bold text-dark mb-1"><i class="fa fa-exchange text-primary mr-1"></i> Request/Response</div>' +
+              '      <div class="mb-1"><strong class="text-dark">URL:</strong> <span class="text-primary">' + escapeHtml(item.url || '-') + '</span></div>' +
+              '      <div class="mb-1"><strong class="text-dark">RequestData:</strong> <span class="text-secondary">' + escapeHtml(item.request_data || '-') + '</span></div>' +
+              '      <div><strong class="text-dark">Response:</strong> <span class="text-dark font-weight-bold">' + escapeHtml(item.response_data || '-') + '</span></div>' +
+              '    </div>' +
+              '  </td>' +
+              '</tr>';
           });
 
           const amtStr = (Number(l.amount_minor || 0) / 100).toFixed(2);
-          const logHtml = '\n' +
-            '<div class="bg-light p-3 rounded mb-3 border">\n' +
-            '  <div class="row align-items-center">\n' +
-            '    <div class="col-md-3">\n' +
-            '      <div class="small text-muted font-weight-bold text-uppercase">Mobile &amp; Operator</div>\n' +
-            '      <div class="font-weight-bold text-dark" style="font-size:14px;"><i class="fa fa-mobile mr-1"></i>' + escapeHtml(l.mobile || '-') + '</div>\n' +
-            '      <div class="small text-muted">' + escapeHtml(l.operator_name || l.operator_code || '-') + '</div>\n' +
-            '    </div>\n' +
-            '    <div class="col-md-2">\n' +
-            '      <div class="small text-muted font-weight-bold text-uppercase">Amount</div>\n' +
-            '      <div class="font-weight-bold text-success" style="font-size:15px;">₹' + escapeHtml(amtStr) + '</div>\n' +
-            '      <div class="small text-muted">Ref: ' + escapeHtml(l.idempotency_key || '-') + '</div>\n' +
-            '    </div>\n' +
-            '    <div class="col-md-3">\n' +
-            '      <div class="small text-muted font-weight-bold text-uppercase">Buyer &amp; Seller</div>\n' +
-            '      <div class="font-weight-bold text-primary small text-truncate">Buyer: ' + escapeHtml(l.buyer_name || l.buyer_username || '-') + '</div>\n' +
-            '      <div class="font-weight-bold text-info small text-truncate">Seller: ' + escapeHtml(l.seller_name || l.seller_username || 'Goyal Pay') + '</div>\n' +
-            '    </div>\n' +
-            '    <div class="col-md-2">\n' +
-            '      <div class="small text-muted font-weight-bold text-uppercase">Status &amp; Time</div>\n' +
-            '      <span class="badge ' + statusBadgeClass + ' px-2 py-1">' + escapeHtml((l.status || 'unknown').toUpperCase()) + '</span>\n' +
-            '      <div class="small text-muted mt-1 font-monospace">' + escapeHtml(l.duration_sec || '0s') + '</div>\n' +
-            '    </div>\n' +
-            '    <div class="col-md-2 text-right">\n' +
-            '      <a href="/admin/reports/recharge-log?rechargeId=' + encodeURIComponent(orderId) + '" target="_blank" class="btn btn-sm btn-outline-primary shadow-sm">\n' +
-            '        <i class="fa fa-external-link mr-1"></i> Full Trace\n' +
-            '      </a>\n' +
-            '    </div>\n' +
-            '  </div>\n' +
-            '</div>\n' +
-            '\n' +
-            '<h6 class="font-weight-bold text-dark mb-2 border-bottom pb-1">\n' +
-            '  <i class="fa fa-list-ol mr-1 text-primary"></i> 4-Stage Transaction Lifecycle\n' +
-            '</h6>\n' +
-            '\n' +
-            (lifecycleCardsHtml || '<div class="alert alert-info py-2">No lifecycle steps available.</div>') + '\n' +
-            '\n' +
-            '<div class="mt-3 pt-2 border-top">\n' +
-            '  <div class="d-flex align-items-center justify-content-between mb-2">\n' +
-            '    <span class="small font-weight-bold text-muted"><i class="fa fa-database mr-1"></i> Raw Database Waterfall Records (' + waterfall.length + ')</span>\n' +
-            '    <div>\n' +
-            '      <button type="button" class="btn btn-xs btn-outline-secondary mr-1" id="btnExpandAllLogs"><i class="fa fa-plus-circle text-success mr-1"></i> Expand All</button>\n' +
-            '      <button type="button" class="btn btn-xs btn-outline-secondary" id="btnCollapseAllLogs"><i class="fa fa-minus-circle text-danger mr-1"></i> Collapse All</button>\n' +
-            '    </div>\n' +
-            '  </div>\n' +
-            '  <div class="table-responsive">\n' +
-            '    <table class="table table-bordered mb-0" style="font-size:12px;">\n' +
-            '      <thead class="bg-light">\n' +
-            '        <tr>\n' +
-            '          <th style="width:130px;">RECHARGE ID</th>\n' +
-            '          <th style="width:36px;" class="text-center">(-)</th>\n' +
-            '          <th style="width:230px;">CLIENT ID</th>\n' +
-            '          <th style="width:140px;">TYPE</th>\n' +
-            '          <th style="width:170px;">REQ. / RESP. TIME</th>\n' +
-            '        </tr>\n' +
-            '      </thead>\n' +
-            '      <tbody>\n' +
-            '        ' + (rowsHtml || '<tr><td colspan="5" class="text-center py-3 text-muted">No waterfall records available.</td></tr>') + '\n' +
-            '      </tbody>\n' +
-            '    </table>\n' +
-            '  </div>\n' +
+          const logHtml =
+            '<div class="bg-light p-3 rounded mb-3 border">' +
+            '  <div class="row align-items-center">' +
+            '    <div class="col-md-3">' +
+            '      <div class="small text-muted font-weight-bold text-uppercase">Mobile &amp; Operator</div>' +
+            '      <div class="font-weight-bold text-dark" style="font-size:14px;"><i class="fa fa-mobile mr-1"></i>' + escapeHtml(l.mobile || '-') + '</div>' +
+            '      <div class="small text-muted">' + escapeHtml(l.operator_name || l.operator_code || '-') + '</div>' +
+            '    </div>' +
+            '    <div class="col-md-2">' +
+            '      <div class="small text-muted font-weight-bold text-uppercase">Amount</div>' +
+            '      <div class="font-weight-bold text-success" style="font-size:15px;">₹' + escapeHtml(amtStr) + '</div>' +
+            '      <div class="small text-muted">Ref: ' + escapeHtml(l.idempotency_key || '-') + '</div>' +
+            '    </div>' +
+            '    <div class="col-md-3">' +
+            '      <div class="small text-muted font-weight-bold text-uppercase">Buyer &amp; Seller</div>' +
+            '      <div class="font-weight-bold text-primary small text-truncate">Buyer: ' + escapeHtml(l.buyer_name || l.buyer_username || '-') + '</div>' +
+            '      <div class="font-weight-bold text-info small text-truncate">Seller: ' + escapeHtml(l.seller_name || l.seller_username || '-') + '</div>' +
+            '    </div>' +
+            '    <div class="col-md-2">' +
+            '      <div class="small text-muted font-weight-bold text-uppercase">Status &amp; Time</div>' +
+            '      <span class="badge ' + statusBadgeClass + ' px-2 py-1">' + escapeHtml((l.status || 'unknown').toUpperCase()) + '</span>' +
+            '      <div class="small text-muted mt-1 font-monospace">' + escapeHtml(l.duration_sec || '0s') + '</div>' +
+            '    </div>' +
+            '    <div class="col-md-2 text-right">' +
+            '      <a href="/admin/reports/recharge-log?rechargeId=' + encodeURIComponent(orderId) + '" target="_blank" class="btn btn-sm btn-outline-primary shadow-sm">' +
+            '        <i class="fa fa-external-link mr-1"></i> Full Trace' +
+            '      </a>' +
+            '    </div>' +
+            '  </div>' +
+            '</div>' +
+            '<h6 class="font-weight-bold text-dark mb-2 border-bottom pb-1">' +
+            '  <i class="fa fa-list-ol mr-1 text-primary"></i> 4-Stage Transaction Lifecycle' +
+            '</h6>' +
+            (lifecycleCardsHtml || '<div class="alert alert-info py-2">No lifecycle steps available.</div>') +
+            '<div class="mt-3 pt-2 border-top">' +
+            '  <div class="d-flex align-items-center justify-content-between mb-2">' +
+            '    <span class="small font-weight-bold text-muted"><i class="fa fa-database mr-1"></i> Raw Database Waterfall Records (' + waterfall.length + ')</span>' +
+            '    <div>' +
+            '      <button type="button" class="btn btn-xs btn-outline-secondary mr-1" id="btnExpandAllLogs"><i class="fa fa-plus-circle text-success mr-1"></i> Expand All</button>' +
+            '      <button type="button" class="btn btn-xs btn-outline-secondary" id="btnCollapseAllLogs"><i class="fa fa-minus-circle text-danger mr-1"></i> Collapse All</button>' +
+            '    </div>' +
+            '  </div>' +
+            '  <div class="table-responsive">' +
+            '    <table class="table table-bordered mb-0" style="font-size:12px;">' +
+            '      <thead class="bg-light">' +
+            '        <tr>' +
+            '          <th style="width:130px;">RECHARGE ID</th>' +
+            '          <th style="width:36px;" class="text-center">(-)</th>' +
+            '          <th style="width:230px;">CLIENT ID</th>' +
+            '          <th style="width:140px;">TYPE</th>' +
+            '          <th style="width:170px;">REQ. / RESP. TIME</th>' +
+            '        </tr>' +
+            '      </thead>' +
+            '      <tbody>' +
+            '        ' + (rowsHtml || '<tr><td colspan="5" class="text-center py-3 text-muted">No waterfall records available.</td></tr>') +
+            '      </tbody>' +
+            '    </table>' +
+            '  </div>' +
             '</div>';
           $('#rechargeLogBody').html(logHtml);
         } catch (err) {
@@ -611,9 +711,9 @@ module.exports = function createAdminRechargeReportPage({
 
       // 5. Dispute Management
       $(document).on('click', '.btn-action-dispute', function() {
-        const orderId = $(this).data('id');
-        const dispStatus = $(this).data('disp') || 'none';
-        const reason = $(this).data('reason') || '';
+        const orderId = $(this).attr('data-id');
+        const dispStatus = $(this).attr('data-disp') || 'none';
+        const reason = $(this).attr('data-reason') || '';
 
         $('#disputeOrderId').val(orderId);
         $('#disputeReasonInput').val(reason);
@@ -747,6 +847,8 @@ module.exports = function createAdminRechargeReportPage({
     .btn-act-fail { background: #fee2e2; border-color: #fca5a5; color: #dc2626; }
     .btn-act-fail:hover:not(:disabled) { background: #dc2626; border-color: #dc2626; color: #ffffff; }
     .btn-act-fail:disabled { opacity: 0.3; cursor: not-allowed; }
+    .btn-act-success { background: #dcfce7; border-color: #86efac; color: #16a34a; }
+    .btn-act-success:hover:not(:disabled) { background: #16a34a; border-color: #16a34a; color: #ffffff; }
     .btn-act-dispute { background: #fef3c7; border-color: #fde68a; color: #d97706; }
     .btn-act-dispute:hover { background: #d97706; border-color: #d97706; color: #ffffff; }
     .btn-act-cb { background: #cffafe; border-color: #a5f3fc; color: #0891b2; }
@@ -792,10 +894,10 @@ module.exports = function createAdminRechargeReportPage({
     const add = (val) => { values.push(val); return `$${values.length}`; };
 
     if (filters.fromDate) {
-      conditions.push(`r.created_at >= (${add(filters.fromDate)}::date::timestamp AT TIME ZONE 'Asia/Kolkata')`);
+      conditions.push(`COALESCE(r.request_received_at, r.created_at) >= (${add(filters.fromDate)}::date::timestamp AT TIME ZONE 'Asia/Kolkata')`);
     }
     if (filters.toDate) {
-      conditions.push(`r.created_at < (((${add(filters.toDate)}::date + 1)::timestamp) AT TIME ZONE 'Asia/Kolkata')`);
+      conditions.push(`COALESCE(r.request_received_at, r.created_at) < (((${add(filters.toDate)}::date + 1)::timestamp) AT TIME ZONE 'Asia/Kolkata')`);
     }
     if (filters.clientId) {
       conditions.push(`(r.idempotency_key ILIKE ${add(`%${filters.clientId}%`)} OR r.id::text ILIKE ${add(`%${filters.clientId}%`)})`);
@@ -830,6 +932,7 @@ module.exports = function createAdminRechargeReportPage({
              r.cost_minor, r.seller_margin_minor, r.buyer_margin_percent, r.seller_margin_percent,
              r.status, r.idempotency_key, r.provider_reference,
              r.response_payload, r.with_gst, r.dispute_status, r.dispute_reason, r.dispute_resolution_note,
+             COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) AS actual_received_at,
              r.created_at, r.updated_at,
              u_buyer.username AS buyer_username, u_buyer.name AS buyer_name,
              u_seller.username AS seller_username, u_seller.name AS seller_name
@@ -837,7 +940,7 @@ module.exports = function createAdminRechargeReportPage({
       LEFT JOIN users u_buyer ON u_buyer.id = r.user_id
       LEFT JOIN users u_seller ON u_seller.id = r.seller_user_id
       ${whereClause}
-      ORDER BY r.created_at DESC
+      ORDER BY COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) DESC, r.created_at DESC, r.id DESC
       ${limitClause}
     `;
 
@@ -1092,10 +1195,10 @@ module.exports = function createAdminRechargeReportPage({
     const add = (val) => { values.push(val); return `$${values.length}`; };
 
     if (filters.fromDate) {
-      conditions.push(`r.created_at >= (${add(filters.fromDate)}::date::timestamp AT TIME ZONE 'Asia/Kolkata')`);
+      conditions.push(`COALESCE(r.request_received_at, r.created_at) >= (${add(filters.fromDate)}::date::timestamp AT TIME ZONE 'Asia/Kolkata')`);
     }
     if (filters.toDate) {
-      conditions.push(`r.created_at < (((${add(filters.toDate)}::date + 1)::timestamp) AT TIME ZONE 'Asia/Kolkata')`);
+      conditions.push(`COALESCE(r.request_received_at, r.created_at) < (((${add(filters.toDate)}::date + 1)::timestamp) AT TIME ZONE 'Asia/Kolkata')`);
     }
     if (filters.clientId) {
       conditions.push(`(r.idempotency_key ILIKE ${add(`%${filters.clientId}%`)} OR r.id::text ILIKE ${add(`%${filters.clientId}%`)})`);
@@ -1135,6 +1238,7 @@ module.exports = function createAdminRechargeReportPage({
              r.cost_minor, r.seller_margin_minor, r.buyer_margin_percent, r.seller_margin_percent,
              r.status, r.idempotency_key, r.provider_reference,
              r.response_payload, r.with_gst, r.dispute_status, r.dispute_reason, r.dispute_resolution_note,
+             COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) AS actual_received_at,
              r.created_at, r.updated_at,
              u_buyer.username AS buyer_username, u_buyer.name AS buyer_name,
              u_seller.username AS seller_username, u_seller.name AS seller_name
@@ -1142,7 +1246,7 @@ module.exports = function createAdminRechargeReportPage({
       LEFT JOIN users u_buyer ON u_buyer.id = r.user_id
       LEFT JOIN users u_seller ON u_seller.id = r.seller_user_id
       ${whereClause}
-      ORDER BY r.created_at DESC
+      ORDER BY COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) DESC, r.created_at DESC, r.id DESC
       ${limitClause}
     `;
 
@@ -1361,13 +1465,14 @@ module.exports = function createAdminRechargeReportPage({
              r.cost_minor, r.seller_margin_minor, r.buyer_margin_percent, r.seller_margin_percent,
              r.status, r.idempotency_key, r.provider_reference,
              r.response_payload, r.with_gst, r.dispute_status, r.dispute_reason, r.dispute_resolution_note,
+             COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) AS actual_received_at,
              r.created_at, r.updated_at,
              u_buyer.username AS buyer_username, u_buyer.name AS buyer_name,
              u_seller.username AS seller_username, u_seller.name AS seller_name
       FROM recharge_orders r
       LEFT JOIN users u_buyer ON u_buyer.id = r.user_id
       LEFT JOIN users u_seller ON u_seller.id = r.seller_user_id
-      ORDER BY r.created_at DESC
+      ORDER BY COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) DESC, r.created_at DESC, r.id DESC
       LIMIT 50
     `;
     const result = await db.query(query);
@@ -1543,13 +1648,14 @@ module.exports = function createAdminRechargeReportPage({
              r.cost_minor, r.seller_margin_minor, r.buyer_margin_percent, r.seller_margin_percent,
              r.status, r.idempotency_key, r.provider_reference,
              r.response_payload, r.with_gst, r.dispute_status, r.dispute_reason, r.dispute_resolution_note,
+             COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) AS actual_received_at,
              r.created_at, r.updated_at,
              u_buyer.username AS buyer_username, u_buyer.name AS buyer_name,
              u_seller.username AS seller_username, u_seller.name AS seller_name
       FROM recharge_orders r
       LEFT JOIN users u_buyer ON u_buyer.id = r.user_id
       LEFT JOIN users u_seller ON u_seller.id = r.seller_user_id
-      ORDER BY r.created_at DESC
+      ORDER BY COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) DESC, r.created_at DESC, r.id DESC
       LIMIT 50
     `;
     const result = await db.query(query);
@@ -1641,7 +1747,7 @@ module.exports = function createAdminRechargeReportPage({
 
       return [
         sanitize('RCH-' + row.id.slice(0, 8).toUpperCase()),
-        sanitize(formatDateTime(row.created_at)),
+        sanitize(formatDateTime(row.actual_received_at || row.created_at)),
         sanitize(durationSec),
         sanitize(row.buyer_name || row.buyer_username || ''),
         sanitize(row.user_id),
@@ -1684,7 +1790,7 @@ module.exports = function createAdminRechargeReportPage({
       await client.query('BEGIN');
       const orderRes = await client.query(
         `SELECT id, user_id, seller_user_id, seller_api_id, amount_minor, cost_minor, margin_minor, seller_margin_minor,
-                mobile_number, status, response_payload
+                mobile_number, status, idempotency_key, response_payload
          FROM recharge_orders
          WHERE id = $1 FOR UPDATE`,
         [orderId],
@@ -1824,6 +1930,154 @@ module.exports = function createAdminRechargeReportPage({
   }
 
   /**
+   * POST /api/admin/recharge-report/mark-success - Manually settle a pending recharge as SUCCESS
+   */
+  async function handleMarkSuccess(request, response, input, admin) {
+    const orderId = String(input.orderId || '').trim();
+    const opeId = String(input.opeId || '').trim();
+    const reason = String(input.reason || 'Manually cleared as SUCCESS by Administrator').trim();
+    if (!orderId) throw httpError('Order ID is required.', 400);
+
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const orderRes = await client.query(
+        `SELECT id, user_id, seller_user_id, seller_api_id, amount_minor, cost_minor, margin_minor, seller_margin_minor,
+                mobile_number, status, idempotency_key, provider_reference, response_payload
+         FROM recharge_orders
+         WHERE id = $1 FOR UPDATE`,
+        [orderId],
+      );
+      if (!orderRes.rowCount) throw httpError('Transaction not found.', 404);
+      const order = orderRes.rows[0];
+
+      if (order.status !== 'pending' && order.status !== 'processing' && order.status !== 'in_process') {
+        throw httpError('Only pending or processing transactions can be manually marked as successful.', 400);
+      }
+
+      const walletMode = await getWalletMode(client);
+      const isSeparate = (walletMode === 'separate');
+
+      // 1. Credit Buyer Margin (held while pending) if not already credited
+      const buyerCommissionMinor = BigInt(order.margin_minor || '0');
+      if (buyerCommissionMinor > 0n) {
+        const commIdempKey = `adm_succ_comm_${order.id}`;
+        const existingComm = await client.query(
+          "SELECT 1 FROM wallet_entries WHERE idempotency_key IN ($1, $2, $3) LIMIT 1",
+          [`rech_comm_${order.idempotency_key}`, `cb_comm_${order.id}`, commIdempKey],
+        );
+        if (existingComm.rowCount === 0) {
+          await client.query(
+            "INSERT INTO wallets (user_id, currency) VALUES ($1, 'INR') ON CONFLICT (user_id, currency) DO NOTHING",
+            [order.user_id],
+          );
+          const bWalletRes = await client.query(
+            "SELECT id, balance_minor, buyer_balance_minor FROM wallets WHERE user_id = $1 AND currency = 'INR' FOR UPDATE",
+            [order.user_id],
+          );
+          if (bWalletRes.rowCount > 0) {
+            const bWallet = bWalletRes.rows[0];
+            if (isSeparate) {
+              await client.query(
+                "UPDATE wallets SET buyer_balance_minor = buyer_balance_minor + $1, balance_minor = balance_minor + $1, updated_at = now() WHERE id = $2",
+                [buyerCommissionMinor, bWallet.id],
+              );
+            } else {
+              await client.query(
+                "UPDATE wallets SET balance_minor = balance_minor + $1, buyer_balance_minor = balance_minor + $1, updated_at = now() WHERE id = $2",
+                [buyerCommissionMinor, bWallet.id],
+              );
+            }
+            await client.query(
+              `INSERT INTO wallet_entries (
+                 wallet_id, user_id, amount_minor, entry_type, reference_type, reference_id, idempotency_key, description
+               ) VALUES ($1, $2, $3, 'credit', 'buyer_margin', $4, $5, 'buyer margin')
+               ON CONFLICT (wallet_id, idempotency_key) DO NOTHING`,
+              [bWallet.id, order.user_id, buyerCommissionMinor, order.id, commIdempKey],
+            );
+          }
+        }
+      }
+
+      // 2. Credit Seller Wallet (Recharge Amount - Seller Margin) if not already credited
+      if (order.seller_user_id) {
+        const amtMinor = BigInt(order.amount_minor || '0');
+        const sellerMarginMinor = BigInt(order.seller_margin_minor || '0');
+        const sellerCreditMinor = amtMinor > sellerMarginMinor ? amtMinor - sellerMarginMinor : 0n;
+        const sellerCredKey = `adm_succ_seller_${order.id}`;
+
+        if (sellerCreditMinor > 0n) {
+          const existingSellerCred = await client.query(
+            "SELECT 1 FROM wallet_entries WHERE idempotency_key IN ($1, $2, $3) LIMIT 1",
+            [`rech_seller_${order.idempotency_key}`, `cb_seller_cred_${order.id}`, sellerCredKey],
+          );
+          if (existingSellerCred.rowCount === 0) {
+            await client.query(
+              "INSERT INTO wallets (user_id, currency) VALUES ($1, 'INR') ON CONFLICT (user_id, currency) DO NOTHING",
+              [order.seller_user_id],
+            );
+            const sWalletRes = await client.query(
+              "SELECT id, balance_minor, seller_balance_minor FROM wallets WHERE user_id = $1 AND currency = 'INR' FOR UPDATE",
+              [order.seller_user_id],
+            );
+            if (sWalletRes.rowCount > 0) {
+              const sWallet = sWalletRes.rows[0];
+              if (isSeparate) {
+                await client.query(
+                  "UPDATE wallets SET seller_balance_minor = seller_balance_minor + $1, balance_minor = balance_minor + $1, updated_at = now() WHERE id = $2",
+                  [sellerCreditMinor, sWallet.id],
+                );
+              } else {
+                await client.query(
+                  "UPDATE wallets SET balance_minor = balance_minor + $1, seller_balance_minor = seller_balance_minor + $1, updated_at = now() WHERE id = $2",
+                  [sellerCreditMinor, sWallet.id],
+                );
+              }
+              await client.query(
+                `INSERT INTO wallet_entries (
+                   wallet_id, user_id, amount_minor, entry_type, reference_type, reference_id, idempotency_key, description
+                 ) VALUES ($1, $2, $3, 'credit', 'seller_sales_credit', $4, $5, $6)
+                 ON CONFLICT (wallet_id, idempotency_key) DO NOTHING`,
+                [sWallet.id, order.seller_user_id, sellerCreditMinor, order.id, sellerCredKey, `Recharge Sale Credit (${order.mobile_number || ''})`],
+              );
+            }
+          }
+        }
+      }
+
+      // 3. Update order status to successful
+      const finalOpeId = opeId || order.provider_reference || null;
+      const updatedPayload = typeof order.response_payload === 'object' && order.response_payload !== null
+        ? Object.assign({}, order.response_payload)
+        : {};
+      updatedPayload.admin_settled_by = admin.id;
+      updatedPayload.admin_settled_at = new Date().toISOString();
+      updatedPayload.admin_settled_reason = reason;
+      if (finalOpeId) updatedPayload.operatorTxnId = finalOpeId;
+
+      await client.query(
+        `UPDATE recharge_orders
+         SET status = 'successful',
+             provider_reference = COALESCE(NULLIF($1, ''), provider_reference),
+             response_payload = $2,
+             updated_at = now()
+         WHERE id = $3`,
+        [finalOpeId || '', JSON.stringify(updatedPayload), order.id],
+      );
+
+      await releaseDisputeLien(client, order.id).catch(() => {});
+      await client.query('COMMIT');
+
+      sendJson(response, 200, { ok: true, message: 'Pending transaction settled as SUCCESS and balances updated.' });
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
    * POST /api/admin/recharge-report/update-ope-id - Update operator reference ID
    */
   async function handleUpdateOpeId(request, response, input) {
@@ -1851,7 +2105,7 @@ module.exports = function createAdminRechargeReportPage({
 
     const orderRes = await db.query(
       `SELECT r.id, r.user_id, r.status, r.idempotency_key, r.operator_code, r.mobile_number,
-              r.amount_minor, r.provider_reference, r.response_payload, u.callback_url
+              r.amount_minor, r.margin_minor, r.provider_reference, r.response_payload, u.callback_url
        FROM recharge_orders r
        JOIN users u ON u.id = r.user_id
        WHERE r.id = $1`,
@@ -1968,6 +2222,7 @@ module.exports = function createAdminRechargeReportPage({
               r.response_payload, r.with_gst, r.dispute_status, r.dispute_reason, r.dispute_resolution_note,
               r.dispute_created_at, r.dispute_resolved_at,
               r.callback_status, r.callback_response, r.callback_last_sent_at,
+              r.request_received_at, r.response_at,
               r.created_at, r.updated_at,
               u_buyer.username AS buyer_username, u_buyer.name AS buyer_name, u_buyer.callback_url AS buyer_callback_url,
               u_seller.username AS seller_username, u_seller.name AS seller_name
@@ -2067,7 +2322,7 @@ module.exports = function createAdminRechargeReportPage({
     const lifecycle = [
       {
         step: 1,
-        title: `1. Easy Recharge से Request Receive`,
+        title: `1. ${buyerName} से Request Receive`,
         party: buyerName,
         party_username: buyerUsername,
         party_role: 'Buyer',
@@ -2082,7 +2337,7 @@ module.exports = function createAdminRechargeReportPage({
       },
       {
         step: 2,
-        title: `2. Goyal Pay को Request Send`,
+        title: `2. ${sellerName} को Request Send`,
         party: sellerName,
         party_username: sellerUsername,
         party_role: 'Seller',
@@ -2091,12 +2346,12 @@ module.exports = function createAdminRechargeReportPage({
         method: 'GET',
         url: outboundTargetUrl,
         data: outboundRequestData || '-',
-        summary: `Seller: ${sellerName} | API: ${firstAttempt.seller_api_name || 'Goyal'} | Target URL Dispatched`,
+        summary: `Seller: ${sellerName} | API: ${firstAttempt.seller_api_name || sellerName} | Target URL Dispatched`,
         status: 'DISPATCHED',
       },
       {
         step: 3,
-        title: `3. Response from Goyal Pay`,
+        title: `3. Response from ${sellerName}`,
         party: sellerName,
         party_username: sellerUsername,
         party_role: 'Seller',
@@ -2109,11 +2364,11 @@ module.exports = function createAdminRechargeReportPage({
         supplier_txnid: firstAttempt.supplier_txnid || '',
         url: outboundTargetUrl,
         data: sellerRawResp,
-        summary: firstAttempt.message || (firstAttempt.status === 'SUCCESS' ? 'Success' : 'The operation was aborted due to timeout (15.0s)'),
+        summary: firstAttempt.message || (firstAttempt.status === 'SUCCESS' ? 'Success' : 'The operation was aborted due to timeout'),
       },
       {
         step: 4,
-        title: `4. Response to Easy Recharge Complete`,
+        title: `4. Response to ${buyerName} Complete`,
         party: buyerName,
         party_username: buyerUsername,
         party_role: 'Buyer',
@@ -2300,6 +2555,7 @@ module.exports = function createAdminRechargeReportPage({
     sendAdminPendingRechargeReportPage,
     sendAdminLiveRechargeReportPage,
     handleGetLiveRechargeData,
+    handleMarkSuccess,
     handleMarkFailed,
     handleUpdateOpeId,
     handleResendCallback,
