@@ -10,9 +10,9 @@ const {
 } = require('../lib/notification-service');
 const createAdminNotificationsPage = require('../pages/admin-notifications');
 
-test('Admin Notifications - 18 Templates Specification and Keywords', async (t) => {
-  await t.test('has exactly 18 default notification events', () => {
-    assert.equal(DEFAULT_NOTIFICATION_TEMPLATES.length, 18);
+test('Admin Notifications - 19 Templates Specification and Keywords', async (t) => {
+  await t.test('has exactly 19 default notification events', () => {
+    assert.equal(DEFAULT_NOTIFICATION_TEMPLATES.length, 19);
   });
 
   const expectedKeys = [
@@ -34,9 +34,10 @@ test('Admin Notifications - 18 Templates Specification and Keywords', async (t) 
     'api_low_balance_user',
     'bank_approved_redeem',
     'seller_api_auto_disabled',
+    'login_failed_user',
   ];
 
-  await t.test('contains all 18 required event keys in order', () => {
+  await t.test('contains all 19 required event keys in order', () => {
     const keys = DEFAULT_NOTIFICATION_TEMPLATES.map(t => t.event_key);
     assert.deepEqual(keys, expectedKeys);
   });
@@ -47,7 +48,7 @@ test('Admin Notifications - 18 Templates Specification and Keywords', async (t) 
     assert.deepEqual(adminKeys, ['add_wallet_request_admin', 'redeem_wallet_request_admin']);
 
     const userEvents = DEFAULT_NOTIFICATION_TEMPLATES.filter(t => t.recipient_type === 'user');
-    assert.equal(userEvents.length, 16);
+    assert.equal(userEvents.length, 17);
   });
 
   await t.test('each event has scoped keywords relevant to its purpose', () => {
@@ -74,13 +75,22 @@ test('Admin Notifications - 18 Templates Specification and Keywords', async (t) 
     assert.ok(byKey.seller_api_auto_disabled.allowed_keywords.includes('seller_name'));
     assert.ok(byKey.seller_api_auto_disabled.allowed_keywords.includes('api_name'));
     assert.ok(byKey.seller_api_auto_disabled.allowed_keywords.includes('reason'));
+
+    // Login Failed Alert
+    assert.ok(byKey.login_failed_user.allowed_keywords.includes('reason'));
+    assert.ok(byKey.login_failed_user.allowed_keywords.includes('ip_address'));
+    assert.ok(byKey.login_failed_user.allowed_keywords.includes('device'));
   });
 
-  await t.test('whatsapp and email channels are enabled by default, sms disabled by default with max 160-char SMS lock', () => {
+  await t.test('whatsapp and email channels are enabled by default, sms enabled for login_failed_user, max 160-char SMS lock', () => {
     for (const t of DEFAULT_NOTIFICATION_TEMPLATES) {
       assert.equal(t.whatsapp_enabled, true);
       assert.equal(t.email_enabled, true);
-      assert.equal(t.sms_enabled, false); // SMS disabled by default; only sent if explicitly turned ON in admin notification settings
+      if (t.event_key === 'login_failed_user') {
+        assert.equal(t.sms_enabled, true);
+      } else {
+        assert.equal(t.sms_enabled, false); // SMS disabled by default; only sent if explicitly turned ON in admin notification settings
+      }
       assert.ok(t.whatsapp_template.length > 0);
       assert.ok(t.email_subject.length > 0);
       assert.ok(t.email_template.length > 0);
@@ -122,10 +132,11 @@ test('Admin Notifications - Database Seeding', async () => {
   };
 
   await seedNotificationTemplates(mockDb);
-  assert.equal(insertedRows.length, 18);
+  assert.equal(insertedRows.length, 19);
   assert.equal(insertedRows[0][0], 'signup_otp');
   assert.equal(insertedRows[16][0], 'bank_approved_redeem');
   assert.equal(insertedRows[17][0], 'seller_api_auto_disabled');
+  assert.equal(insertedRows[18][0], 'login_failed_user');
 });
 
 test('Admin Notifications - Page Component Rendering', async () => {
@@ -453,6 +464,48 @@ test('Admin Notifications - SMS Gateway Integration and 160-char Limit Lock', as
     assert.ok(htmlOutput.includes('smsEnabled'));
     assert.ok(htmlOutput.includes('smsApiUrl'));
     assert.ok(htmlOutput.includes('testSmsRecipient'));
+  });
+
+  await t.test('login_failed_user dispatches to WhatsApp, Email, and SMS when triggered', async () => {
+    const templateRow = DEFAULT_NOTIFICATION_TEMPLATES.find((x) => x.event_key === 'login_failed_user');
+    assert.ok(templateRow, 'login_failed_user template exists');
+
+    const queriedServices = [];
+    const mockDb = {
+      query: async (sql) => {
+        if (sql.includes('FROM admin_notification_templates WHERE event_key = $1')) {
+          return { rowCount: 1, rows: [templateRow] };
+        }
+        if (sql.includes("service_key = 'whatsapp'")) queriedServices.push('whatsapp');
+        if (sql.includes("service_key = 'email'")) queriedServices.push('email');
+        if (sql.includes("service_key = 'sms'")) queriedServices.push('sms');
+        return { rowCount: 0, rows: [] };
+      },
+    };
+
+    const res = await sendNotificationEvent({
+      db: mockDb,
+      decryptServiceConfig: () => ({}),
+      eventKey: 'login_failed_user',
+      userId: 'u-123',
+      userName: 'Test User',
+      params: {
+        name: 'Test User',
+        username: '9876543210',
+        ip_address: '103.21.58.12',
+        device: 'Chrome on Windows',
+        reason: 'Incorrect password',
+        date_time: '02/12/2026, 1:45:00 pm',
+      },
+      recipientMobile: '9876543210',
+      recipientEmail: 'user@example.com',
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.eventKey, 'login_failed_user');
+    assert.ok(queriedServices.includes('whatsapp'), 'Must attempt WhatsApp dispatch for login_failed_user');
+    assert.ok(queriedServices.includes('email'), 'Must attempt Email dispatch for login_failed_user');
+    assert.ok(queriedServices.includes('sms'), 'Must attempt SMS dispatch for login_failed_user');
   });
 
 });
