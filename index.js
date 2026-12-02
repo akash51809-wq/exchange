@@ -2180,19 +2180,17 @@ async function loginUser(request, response) {
   if (userId.length > 80 || password.length > 256) throw httpError('Invalid user ID or password.', 401);
 
   const result = await db.query(
-    'SELECT id, username, name, role, city, state, password_hash FROM users WHERE lower(username) = lower($1) AND status = \'active\' AND deleted_at IS NULL',
+    'SELECT id, username, name, role, status, city, state, email, phone_ciphertext, password_hash FROM users WHERE lower(username) = lower($1) AND deleted_at IS NULL',
     [userId],
   );
   const user = result.rows[0];
-  const passwordMatches = user
+  const isUserActive = Boolean(user && user.status === 'active');
+  const passwordMatches = isUserActive
     ? await argon2.verify(user.password_hash, password).catch(() => false)
     : await argon2.hash(password || 'invalid-password', { type: argon2.argon2id, memoryCost: 19_456, timeCost: 2, parallelism: 1 }).then(() => false);
-  if (!user || !passwordMatches) {
+
+  async function recordAndNotifyLoginFailure({ targetUser, reason, clientIp, uaStr, parsed, loc }) {
     try {
-      const clientIp = getClientIp(request) || clientAddress(request);
-      const uaStr = String(request.headers['user-agent'] || '').slice(0, 500);
-      const parsed = parseUserAgent(uaStr);
-      const loc = await resolveLocationAsync(clientIp, request.headers);
       await db.query(
         `INSERT INTO user_login_logs (
           user_id, username, name, role, ip_address, user_agent,
@@ -2200,10 +2198,10 @@ async function loginUser(request, response) {
           location, status, failure_reason, login_at
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'failed', $13, now())`,
         [
-          user ? user.id : null,
-          user ? user.username : userId,
-          user ? user.name : 'Unknown User',
-          user ? user.role : 'user',
+          targetUser ? targetUser.id : null,
+          targetUser ? targetUser.username : userId,
+          targetUser ? targetUser.name : 'Unknown User',
+          targetUser ? targetUser.role : 'user',
           clientIp,
           uaStr,
           parsed.deviceType,
@@ -2212,9 +2210,44 @@ async function loginUser(request, response) {
           parsed.browserName,
           parsed.browserVersion,
           loc,
-          !user ? 'User not found or inactive' : 'Incorrect password',
+          reason,
         ]
       ).catch(() => {});
+
+      if (targetUser && (targetUser.email || targetUser.phone_ciphertext)) {
+        let uMobile = '';
+        if (targetUser.phone_ciphertext && typeof decryptMobile === 'function') {
+          try { uMobile = decryptMobile(targetUser.phone_ciphertext); } catch (_) {}
+        }
+        sendNotificationEvent({
+          db,
+          decryptServiceConfig,
+          eventKey: 'login_failed_user',
+          userId: targetUser.id,
+          userName: targetUser.name || targetUser.username,
+          params: {
+            name: targetUser.name || targetUser.username,
+            username: targetUser.username,
+            ip_address: clientIp,
+            device: `${parsed.browserName || 'Browser'} on ${parsed.osName || 'Device'}`,
+            reason,
+            date_time: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
+          },
+          recipientMobile: uMobile || undefined,
+          recipientEmail: targetUser.email || undefined,
+        }).catch(() => {});
+      }
+    } catch (_) {}
+  }
+
+  if (!user || !isUserActive || !passwordMatches) {
+    try {
+      const clientIp = getClientIp(request) || clientAddress(request);
+      const uaStr = String(request.headers['user-agent'] || '').slice(0, 500);
+      const parsed = parseUserAgent(uaStr);
+      const loc = await resolveLocationAsync(clientIp, request.headers);
+      const failReason = !user ? 'User not found or inactive' : (!isUserActive ? 'Account inactive' : 'Incorrect password');
+      await recordAndNotifyLoginFailure({ targetUser: user, reason: failReason, clientIp, uaStr, parsed, loc });
     } catch (_) {}
     throw httpError('Invalid user ID or password.', 401);
   }
@@ -2307,10 +2340,24 @@ async function loginUser(request, response) {
     );
     const row = challenge.rows[0];
     if (!row || row.purpose !== 'login_otp' || row.consumed_at || new Date(row.expires_at) <= new Date() || row.attempts >= 5) {
+      try {
+        const clientIp = getClientIp(request) || clientAddress(request);
+        const uaStr = String(request.headers['user-agent'] || '').slice(0, 500);
+        const parsed = parseUserAgent(uaStr);
+        const loc = await resolveLocationAsync(clientIp, request.headers);
+        await recordAndNotifyLoginFailure({ targetUser: user, reason: 'Login OTP expired or invalid', clientIp, uaStr, parsed, loc });
+      } catch (_) {}
       throw httpError('OTP expired or invalid. Please login again.', 400);
     }
     if (!constantTimeEqual(row.otp_hash, otpDigest(challengeKey, otp, 'login_otp'))) {
       await db.query('UPDATE otp_challenges SET attempts = attempts + 1 WHERE phone_lookup_hash = $1', [challengeKey]);
+      try {
+        const clientIp = getClientIp(request) || clientAddress(request);
+        const uaStr = String(request.headers['user-agent'] || '').slice(0, 500);
+        const parsed = parseUserAgent(uaStr);
+        const loc = await resolveLocationAsync(clientIp, request.headers);
+        await recordAndNotifyLoginFailure({ targetUser: user, reason: 'Incorrect Login OTP', clientIp, uaStr, parsed, loc });
+      } catch (_) {}
       throw httpError('Incorrect OTP entered.', 400);
     }
     await db.query('UPDATE otp_challenges SET consumed_at = now() WHERE phone_lookup_hash = $1', [challengeKey]);
