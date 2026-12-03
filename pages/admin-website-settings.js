@@ -3,6 +3,7 @@
 const { escapeHtml } = require('../lib/page-utils');
 const { renderAdminNavigation } = require('../config/admin-panel-menu');
 const { addPanelChrome } = require('../lib/panel-chrome');
+const { invalidateWebsiteCache } = require('../lib/website-cache');
 
 module.exports = function createAdminWebsiteSettingsPage({
   db,
@@ -476,10 +477,11 @@ module.exports = function createAdminWebsiteSettingsPage({
             return;
           }
 
-          const maxWidth = options.maxWidth || 800;
-          const maxHeight = options.maxHeight || 600;
-          const quality = typeof options.quality === 'number' ? options.quality : 0.85;
+          const maxWidth = options.maxWidth || 600;
+          const maxHeight = options.maxHeight || 200;
+          const quality = typeof options.quality === 'number' ? options.quality : 0.82;
           const keepPng = Boolean(options.keepPng);
+          const targetMaxBytes = options.targetMaxBytes || 60 * 1024;
 
           const reader = new FileReader();
           reader.onerror = reject;
@@ -515,15 +517,22 @@ module.exports = function createAdminWebsiteSettingsPage({
               const targetMime = (keepPng && file.type === 'image/png') ? 'image/png' : 'image/webp';
               let dataUrl = '';
               let finalMime = targetMime;
-              try {
-                dataUrl = canvas.toDataURL(targetMime, quality);
-                if (!dataUrl.startsWith('data:' + targetMime)) {
-                  dataUrl = canvas.toDataURL('image/jpeg', quality);
+              let curQ = quality;
+              for (let pass = 0; pass < 4; pass++) {
+                try {
+                  dataUrl = canvas.toDataURL(targetMime, curQ);
+                  if (!dataUrl.startsWith('data:' + targetMime)) {
+                    dataUrl = canvas.toDataURL('image/jpeg', curQ);
+                    finalMime = 'image/jpeg';
+                  }
+                } catch (_) {
+                  dataUrl = canvas.toDataURL('image/jpeg', curQ);
                   finalMime = 'image/jpeg';
                 }
-              } catch (_) {
-                dataUrl = canvas.toDataURL('image/jpeg', quality);
-                finalMime = 'image/jpeg';
+                const testB64 = dataUrl.split(',')[1] || '';
+                const testBytes = Math.round((testB64.length * 3) / 4);
+                if (finalMime === 'image/png' || testBytes <= targetMaxBytes || curQ <= 0.55) break;
+                curQ = Math.max(0.50, curQ - 0.10);
               }
 
               const b64 = dataUrl.split(',')[1] || '';
@@ -552,7 +561,7 @@ module.exports = function createAdminWebsiteSettingsPage({
         const file = e.target.files[0];
         if (file) {
           try {
-            compressedLogo = await compressImageFile(file, { maxWidth: 600, maxHeight: 200, quality: 0.9, keepPng: true });
+            compressedLogo = await compressImageFile(file, { maxWidth: 400, maxHeight: 130, quality: 0.84, targetMaxBytes: 50 * 1024 });
             logoPreviewLight.src = compressedLogo.dataUrl;
             logoPreviewDark.src = compressedLogo.dataUrl;
             document.getElementById('reset_logo').checked = false;
@@ -625,7 +634,7 @@ module.exports = function createAdminWebsiteSettingsPage({
           // Read logo file if provided (with auto-compression)
           const logoFile = logoInput.files[0];
           if (logoFile) {
-            const comp = compressedLogo || await compressImageFile(logoFile, { maxWidth: 600, maxHeight: 200, quality: 0.9, keepPng: true });
+            const comp = compressedLogo || await compressImageFile(logoFile, { maxWidth: 400, maxHeight: 130, quality: 0.84, targetMaxBytes: 50 * 1024 });
             payload.logo_data_b64 = comp.base64;
             payload.logo_mime = comp.mime;
           }
@@ -814,6 +823,8 @@ module.exports = function createAdminWebsiteSettingsPage({
       const mime = String(input.dashboard_banner_mime || 'image/png').trim();
       await db.query('UPDATE website_settings SET dashboard_banner_data = $1, dashboard_banner_mime = $2, updated_at = now() WHERE id = 1', [buf, mime]);
     }
+
+    invalidateWebsiteCache(db);
 
     sendJson(response, 200, {
       ok: true,

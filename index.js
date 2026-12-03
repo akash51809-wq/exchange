@@ -178,6 +178,10 @@ const { fetchOperatorLookup, fetchEzytmRoffer } = require('./lib/plan-api-servic
 const { escapeHtml } = require('./lib/page-utils');
 const { getClientIp } = require('./lib/client-ip');
 const baileysWhatsappService = require('./lib/baileys-whatsapp-service');
+const {
+  getWebsiteMediaAsset,
+  warmupWebsiteCache,
+} = require('./lib/website-cache');
 
 // 1) Configuration: PORT and HOST can be configured via environment variables.
 const PORT = parsePort(process.env.PORT, 3000);
@@ -2088,7 +2092,7 @@ function readSessionToken(request, cookieName = SESSION_COOKIE) {
 }
 
 const SESSION_CACHE = new Map();
-const SESSION_CACHE_TTL_MS = 15_000; // 15 seconds high-performance in-memory cache
+const SESSION_CACHE_TTL_MS = 45_000; // 45 seconds high-performance in-memory cache
 
 function getCachedSession(key) {
   const item = SESSION_CACHE.get(key);
@@ -2189,66 +2193,75 @@ async function loginUser(request, response) {
     ? await argon2.verify(user.password_hash, password).catch(() => false)
     : await argon2.hash(password || 'invalid-password', { type: argon2.argon2id, memoryCost: 19_456, timeCost: 2, parallelism: 1 }).then(() => false);
 
-  async function recordAndNotifyLoginFailure({ targetUser, reason, clientIp, uaStr, parsed, loc }) {
-    try {
-      await db.query(
-        `INSERT INTO user_login_logs (
-          user_id, username, name, role, ip_address, user_agent,
-          device_type, device_name, os_name, browser_name, browser_version,
-          location, status, failure_reason, login_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'failed', $13, now())`,
-        [
-          targetUser ? targetUser.id : null,
-          targetUser ? targetUser.username : userId,
-          targetUser ? targetUser.name : 'Unknown User',
-          targetUser ? targetUser.role : 'user',
-          clientIp,
-          uaStr,
-          parsed.deviceType,
-          parsed.deviceName,
-          parsed.osName,
-          parsed.browserName,
-          parsed.browserVersion,
-          loc,
-          reason,
-        ]
-      ).catch(() => {});
+  const reqClientIp = getClientIp(request) || clientAddress(request);
+  const reqUaStr = String(request.headers['user-agent'] || '').slice(0, 500);
+  const reqHeadersSnapshot = {
+    'cf-ipcountry': request.headers['cf-ipcountry'],
+    'x-vercel-ip-country': request.headers['x-vercel-ip-country'],
+    'cf-ipcity': request.headers['cf-ipcity'],
+    'x-vercel-ip-city': request.headers['x-vercel-ip-city'],
+    'cf-region': request.headers['cf-region'],
+    'x-vercel-ip-country-region': request.headers['x-vercel-ip-country-region'],
+  };
 
-      if (targetUser && (targetUser.email || targetUser.phone_ciphertext)) {
-        let uMobile = '';
-        if (targetUser.phone_ciphertext && typeof decryptMobile === 'function') {
-          try { uMobile = decryptMobile(targetUser.phone_ciphertext); } catch (_) {}
-        }
-        sendNotificationEvent({
-          db,
-          decryptServiceConfig,
-          eventKey: 'login_failed_user',
-          userId: targetUser.id,
-          userName: targetUser.name || targetUser.username,
-          params: {
-            name: targetUser.name || targetUser.username,
-            username: targetUser.username,
-            ip_address: clientIp,
-            device: `${parsed.browserName || 'Browser'} on ${parsed.osName || 'Device'}`,
+  function scheduleLoginFailureLog({ targetUser, reason }) {
+    setImmediate(async () => {
+      try {
+        const parsed = parseUserAgent(reqUaStr);
+        const loc = await resolveLocationAsync(reqClientIp, reqHeadersSnapshot);
+        await db.query(
+          `INSERT INTO user_login_logs (
+            user_id, username, name, role, ip_address, user_agent,
+            device_type, device_name, os_name, browser_name, browser_version,
+            location, status, failure_reason, login_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'failed', $13, now())`,
+          [
+            targetUser ? targetUser.id : null,
+            targetUser ? targetUser.username : userId,
+            targetUser ? targetUser.name : 'Unknown User',
+            targetUser ? targetUser.role : 'user',
+            reqClientIp,
+            reqUaStr,
+            parsed.deviceType,
+            parsed.deviceName,
+            parsed.osName,
+            parsed.browserName,
+            parsed.browserVersion,
+            loc,
             reason,
-            date_time: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
-          },
-          recipientMobile: uMobile || undefined,
-          recipientEmail: targetUser.email || undefined,
-        }).catch(() => {});
-      }
-    } catch (_) {}
+          ]
+        ).catch(() => {});
+
+        if (targetUser && (targetUser.email || targetUser.phone_ciphertext)) {
+          let uMobile = '';
+          if (targetUser.phone_ciphertext && typeof decryptMobile === 'function') {
+            try { uMobile = decryptMobile(targetUser.phone_ciphertext); } catch (_) {}
+          }
+          sendNotificationEvent({
+            db,
+            decryptServiceConfig,
+            eventKey: 'login_failed_user',
+            userId: targetUser.id,
+            userName: targetUser.name || targetUser.username,
+            params: {
+              name: targetUser.name || targetUser.username,
+              username: targetUser.username,
+              ip_address: reqClientIp,
+              device: `${parsed.browserName || 'Browser'} on ${parsed.osName || 'Device'}`,
+              reason,
+              date_time: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
+            },
+            recipientMobile: uMobile || undefined,
+            recipientEmail: targetUser.email || undefined,
+          }).catch(() => {});
+        }
+      } catch (_) {}
+    });
   }
 
   if (!user || !isUserActive || !passwordMatches) {
-    try {
-      const clientIp = getClientIp(request) || clientAddress(request);
-      const uaStr = String(request.headers['user-agent'] || '').slice(0, 500);
-      const parsed = parseUserAgent(uaStr);
-      const loc = await resolveLocationAsync(clientIp, request.headers);
-      const failReason = !user ? 'User not found or inactive' : (!isUserActive ? 'Account inactive' : 'Incorrect password');
-      await recordAndNotifyLoginFailure({ targetUser: user, reason: failReason, clientIp, uaStr, parsed, loc });
-    } catch (_) {}
+    const failReason = !user ? 'User not found or inactive' : (!isUserActive ? 'Account inactive' : 'Incorrect password');
+    scheduleLoginFailureLog({ targetUser: user, reason: failReason });
     throw httpError('Invalid user ID or password.', 401);
   }
 
@@ -2285,11 +2298,9 @@ async function loginUser(request, response) {
         [challengeKey, otpDigest(challengeKey, generatedOtp, 'login_otp')],
       );
 
-      const userDetails = await db.query('SELECT email, phone_ciphertext FROM users WHERE id = $1', [user.id]);
-      const userRow = userDetails.rows[0] || {};
       let rawMobile = '';
-      if (userRow.phone_ciphertext) {
-        try { rawMobile = decryptMobile(userRow.phone_ciphertext); } catch (_) {}
+      if (user.phone_ciphertext) {
+        try { rawMobile = decryptMobile(user.phone_ciphertext); } catch (_) {}
       }
       const otpMsg = `Exchange Security: Your Login OTP is ${generatedOtp}. Valid for 5 minutes. Do not share with anyone.`;
       sendNotificationEvent({
@@ -2302,7 +2313,7 @@ async function loginUser(request, response) {
           expiry_minutes: 5,
         },
         recipientMobile: rawMobile || undefined,
-        recipientEmail: userRow.email || undefined,
+        recipientEmail: user.email || undefined,
       }).catch((err) => console.warn('[Login OTP Notification Event Error]', err.message));
 
       if (rawMobile) {
@@ -2313,11 +2324,11 @@ async function loginUser(request, response) {
           message: otpMsg,
         }).catch((err) => console.warn('[WhatsApp Login OTP Error]', err.message));
       }
-      if (userRow.email) {
+      if (user.email) {
         sendEmailNotification({
           db,
           decryptServiceConfig,
-          toEmail: userRow.email,
+          toEmail: user.email,
           subject: 'Your Verification Code',
           text: `Your One-Time Password (OTP) is ${generatedOtp}.`,
           html: `Your One-Time Password (OTP) is ${generatedOtp}.\n<div style="font-size:28px; font-weight:bold;">\n  ${generatedOtp}\n</div>`,
@@ -2340,24 +2351,12 @@ async function loginUser(request, response) {
     );
     const row = challenge.rows[0];
     if (!row || row.purpose !== 'login_otp' || row.consumed_at || new Date(row.expires_at) <= new Date() || row.attempts >= 5) {
-      try {
-        const clientIp = getClientIp(request) || clientAddress(request);
-        const uaStr = String(request.headers['user-agent'] || '').slice(0, 500);
-        const parsed = parseUserAgent(uaStr);
-        const loc = await resolveLocationAsync(clientIp, request.headers);
-        await recordAndNotifyLoginFailure({ targetUser: user, reason: 'Login OTP expired or invalid', clientIp, uaStr, parsed, loc });
-      } catch (_) {}
+      scheduleLoginFailureLog({ targetUser: user, reason: 'Login OTP expired or invalid' });
       throw httpError('OTP expired or invalid. Please login again.', 400);
     }
     if (!constantTimeEqual(row.otp_hash, otpDigest(challengeKey, otp, 'login_otp'))) {
       await db.query('UPDATE otp_challenges SET attempts = attempts + 1 WHERE phone_lookup_hash = $1', [challengeKey]);
-      try {
-        const clientIp = getClientIp(request) || clientAddress(request);
-        const uaStr = String(request.headers['user-agent'] || '').slice(0, 500);
-        const parsed = parseUserAgent(uaStr);
-        const loc = await resolveLocationAsync(clientIp, request.headers);
-        await recordAndNotifyLoginFailure({ targetUser: user, reason: 'Incorrect Login OTP', clientIp, uaStr, parsed, loc });
-      } catch (_) {}
+      scheduleLoginFailureLog({ targetUser: user, reason: 'Incorrect Login OTP' });
       throw httpError('Incorrect OTP entered.', 400);
     }
     await db.query('UPDATE otp_challenges SET consumed_at = now() WHERE phone_lookup_hash = $1', [challengeKey]);
@@ -2370,36 +2369,53 @@ async function loginUser(request, response) {
     [user.id, tokenHash],
   );
 
-  // Record successful login in user_login_logs
-  try {
-    const clientIp = getClientIp(request) || clientAddress(request);
-    const uaStr = String(request.headers['user-agent'] || '').slice(0, 500);
-    const parsed = parseUserAgent(uaStr);
-    const loc = await resolveLocationAsync(clientIp, request.headers);
-    await db.query(
-      `INSERT INTO user_login_logs (
-        user_id, username, name, role, ip_address, user_agent,
-        device_type, device_name, os_name, browser_name, browser_version,
-        location, status, session_token_hash, login_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'success', $13, now())`,
-      [
-        user.id,
-        user.username,
-        user.name,
-        user.role,
-        clientIp,
-        uaStr,
-        parsed.deviceType,
-        parsed.deviceName,
-        parsed.osName,
-        parsed.browserName,
-        parsed.browserVersion,
-        loc,
-        tokenHash,
-      ]
-    ).catch((logErr) => console.warn('[user_login_logs insert error]', logErr.message));
-    // Dispatch login_info_user notification (WhatsApp & Email) with single-notification debounce
+  // Pre-warm SESSION_CACHE so the redirected /admin/ or /dashboard request hits RAM in <1ms
+  const tokenHex = tokenHash.toString('hex');
+  const sessionPayload = {
+    id: user.id,
+    username: user.username,
+    name: user.name,
+    role: user.role,
+    impersonated_by: null,
+  };
+  setCachedSession('user:' + tokenHex, sessionPayload);
+  if (user.role === 'admin') {
+    setCachedSession('admin:' + tokenHex, sessionPayload);
+  }
+
+  const cookieHeaders = [sessionCookie(token, SESSION_DURATION_SECONDS)];
+  if (user.role === 'admin') {
+    cookieHeaders.push(adminSessionCookie(token, SESSION_DURATION_SECONDS));
+  }
+
+  // Record successful login log, GeoIP resolution, and notification asynchronously after responding
+  setImmediate(async () => {
     try {
+      const parsed = parseUserAgent(reqUaStr);
+      const loc = await resolveLocationAsync(reqClientIp, reqHeadersSnapshot);
+      await db.query(
+        `INSERT INTO user_login_logs (
+          user_id, username, name, role, ip_address, user_agent,
+          device_type, device_name, os_name, browser_name, browser_version,
+          location, status, session_token_hash, login_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'success', $13, now())`,
+        [
+          user.id,
+          user.username,
+          user.name,
+          user.role,
+          reqClientIp,
+          reqUaStr,
+          parsed.deviceType,
+          parsed.deviceName,
+          parsed.osName,
+          parsed.browserName,
+          parsed.browserVersion,
+          loc,
+          tokenHash,
+        ]
+      ).catch((logErr) => console.warn('[user_login_logs insert error]', logErr.message));
+
       const now = Date.now();
       const lastNotif = recentLoginNotifications.get(user.id) || 0;
       if (now - lastNotif >= 20_000) {
@@ -2409,11 +2425,9 @@ async function loginUser(request, response) {
             if (now - v > 60_000) recentLoginNotifications.delete(k);
           }
         }
-        const uDetails = await db.query('SELECT email, phone_ciphertext FROM users WHERE id = $1', [user.id]);
-        const uRow = uDetails.rows[0] || {};
         let uMobile = '';
-        if (uRow.phone_ciphertext && typeof decryptMobile === 'function') {
-          try { uMobile = decryptMobile(uRow.phone_ciphertext); } catch (_) {}
+        if (user.phone_ciphertext && typeof decryptMobile === 'function') {
+          try { uMobile = decryptMobile(user.phone_ciphertext); } catch (_) {}
         }
         sendNotificationEvent({
           db,
@@ -2422,23 +2436,18 @@ async function loginUser(request, response) {
           params: {
             name: user.name || user.username,
             username: user.username,
-            ip_address: clientIp,
+            ip_address: reqClientIp,
             device: `${parsed.browserName || 'Browser'} on ${parsed.osName || 'Device'}`,
             date_time: new Date().toLocaleString('en-IN'),
           },
           recipientMobile: uMobile || undefined,
-          recipientEmail: uRow.email || undefined,
+          recipientEmail: user.email || undefined,
         }).catch(() => {});
       }
-    } catch (_) {}
-  } catch (err) {
-    console.warn('[user_login_logs error]', err.message);
-  }
-
-  const cookieHeaders = [sessionCookie(token, SESSION_DURATION_SECONDS)];
-  if (user.role === 'admin') {
-    cookieHeaders.push(adminSessionCookie(token, SESSION_DURATION_SECONDS));
-  }
+    } catch (err) {
+      console.warn('[user_login_logs error]', err.message);
+    }
+  });
 
   sendJson(response, 200, {
     message: 'Login successful.',
@@ -2575,7 +2584,7 @@ async function seedPlanApiConfig() {
 
 let cachedGeneralSettings = null;
 let cachedGeneralSettingsAt = 0;
-const GENERAL_SETTINGS_CACHE_TTL_MS = 10_000; // 10s fast in-memory cache
+const GENERAL_SETTINGS_CACHE_TTL_MS = 60_000; // 60s fast in-memory cache
 
 async function getGeneralSettings() {
   const now = Date.now();
@@ -4735,33 +4744,48 @@ async function handleRequest(request, response) {
         return;
       }
 
-      if (url.pathname === '/api/logo' || url.pathname === '/assets/website-logo' || url.pathname === '/api/website/logo') {
+      const sendCachedMedia = async (assetKey, maxAgeSec = 86400) => {
         try {
-          const res = await db.query('SELECT logo_data, logo_mime, logo_url FROM website_settings WHERE id = 1');
-          const row = res.rows[0];
-          if (row && row.logo_data) {
-            response.writeHead(200, {
-              'content-type': row.logo_mime || 'image/png',
-              'content-length': row.logo_data.length,
-              'cache-control': 'public, max-age=60',
+          const asset = await getWebsiteMediaAsset(db, assetKey);
+          if (asset && asset.data) {
+            if (asset.etag && request.headers['if-none-match'] === asset.etag) {
+              response.writeHead(304, {
+                etag: asset.etag,
+                'cache-control': `public, max-age=${maxAgeSec}, stale-while-revalidate=604800`,
+              });
+              response.end();
+              statusCode = 304;
+              return true;
+            }
+            const headers = {
+              'content-type': asset.mime || 'image/png',
+              'content-length': asset.data.length,
+              'cache-control': `public, max-age=${maxAgeSec}, stale-while-revalidate=604800`,
               'x-content-type-options': 'nosniff',
-            });
-            response.end(row.logo_data);
+            };
+            if (asset.etag) headers.etag = asset.etag;
+            response.writeHead(200, headers);
+            response.end(asset.data);
             statusCode = 200;
-            return;
+            return true;
           }
-          if (row && row.logo_url) {
-            response.writeHead(302, { location: row.logo_url });
+          if (asset && asset.url) {
+            response.writeHead(302, { location: asset.url });
             response.end();
             statusCode = 302;
-            return;
+            return true;
           }
         } catch (_) {}
+        return false;
+      };
+
+      if (url.pathname === '/api/logo' || url.pathname === '/assets/website-logo' || url.pathname === '/api/website/logo') {
+        if (await sendCachedMedia('logo', 86400)) return;
         const defaultLogo = getDefaultLogoSvg('Easy Recharge', 'EXCHANGE PLATFORM');
         response.writeHead(200, {
           'content-type': 'image/svg+xml; charset=utf-8',
           'content-length': Buffer.byteLength(defaultLogo),
-          'cache-control': 'public, max-age=300',
+          'cache-control': 'public, max-age=86400',
         });
         response.end(defaultLogo);
         statusCode = 200;
@@ -4769,32 +4793,12 @@ async function handleRequest(request, response) {
       }
 
       if (url.pathname === '/api/favicon' || url.pathname === '/favicon.ico' || url.pathname === '/assets/website-favicon') {
-        try {
-          const res = await db.query('SELECT favicon_data, favicon_mime, favicon_url FROM website_settings WHERE id = 1');
-          const row = res.rows[0];
-          if (row && row.favicon_data) {
-            response.writeHead(200, {
-              'content-type': row.favicon_mime || 'image/x-icon',
-              'content-length': row.favicon_data.length,
-              'cache-control': 'public, max-age=60',
-              'x-content-type-options': 'nosniff',
-            });
-            response.end(row.favicon_data);
-            statusCode = 200;
-            return;
-          }
-          if (row && row.favicon_url) {
-            response.writeHead(302, { location: row.favicon_url });
-            response.end();
-            statusCode = 302;
-            return;
-          }
-        } catch (_) {}
+        if (await sendCachedMedia('favicon', 86400)) return;
         const defaultFavicon = getDefaultFaviconSvg();
         response.writeHead(200, {
           'content-type': 'image/svg+xml; charset=utf-8',
           'content-length': Buffer.byteLength(defaultFavicon),
-          'cache-control': 'public, max-age=300',
+          'cache-control': 'public, max-age=86400',
         });
         response.end(defaultFavicon);
         statusCode = 200;
@@ -4802,27 +4806,7 @@ async function handleRequest(request, response) {
       }
 
       if (url.pathname === '/api/dashboard-banner' || url.pathname === '/api/website/banner' || url.pathname === '/assets/dashboard-banner') {
-        try {
-          const res = await db.query('SELECT dashboard_banner_data, dashboard_banner_mime, dashboard_banner_url FROM website_settings WHERE id = 1');
-          const row = res.rows[0];
-          if (row && row.dashboard_banner_data) {
-            response.writeHead(200, {
-              'content-type': row.dashboard_banner_mime || 'image/png',
-              'content-length': row.dashboard_banner_data.length,
-              'cache-control': 'public, max-age=86400, stale-while-revalidate=604800',
-              'x-content-type-options': 'nosniff',
-            });
-            response.end(row.dashboard_banner_data);
-            statusCode = 200;
-            return;
-          }
-          if (row && row.dashboard_banner_url) {
-            response.writeHead(302, { location: row.dashboard_banner_url });
-            response.end();
-            statusCode = 302;
-            return;
-          }
-        } catch (_) {}
+        if (await sendCachedMedia('dashboard_banner', 86400)) return;
         const defaultBanner = getDefaultDashboardBannerSvg();
         response.writeHead(200, {
           'content-type': 'image/svg+xml; charset=utf-8',
@@ -4835,21 +4819,7 @@ async function handleRequest(request, response) {
       }
 
       if (url.pathname === '/api/login-side-image') {
-        try {
-          const res = await db.query('SELECT login_side_image_data, login_side_image_mime FROM website_settings WHERE id = 1');
-          const row = res.rows[0];
-          if (row && row.login_side_image_data) {
-            response.writeHead(200, {
-              'content-type': row.login_side_image_mime || 'image/png',
-              'content-length': row.login_side_image_data.length,
-              'cache-control': 'public, max-age=86400, stale-while-revalidate=604800',
-              'x-content-type-options': 'nosniff',
-            });
-            response.end(row.login_side_image_data);
-            statusCode = 200;
-            return;
-          }
-        } catch (_) {}
+        if (await sendCachedMedia('login_side_image', 86400)) return;
         response.writeHead(302, { location: '/assets/images/photos/custom-2.jpg' });
         response.end();
         statusCode = 302;
@@ -4857,23 +4827,7 @@ async function handleRequest(request, response) {
       }
 
       if (url.pathname === '/api/login-popup-image' || url.pathname === '/api/homepage-popup-image') {
-        try {
-          const res = await db.query('SELECT login_popup_image_data, login_popup_image_mime, dashboard_popup_image_data, dashboard_popup_image_mime FROM website_settings WHERE id = 1');
-          const row = res.rows[0];
-          const imgData = row?.login_popup_image_data || row?.dashboard_popup_image_data;
-          const imgMime = row?.login_popup_image_mime || row?.dashboard_popup_image_mime || 'image/png';
-          if (imgData) {
-            response.writeHead(200, {
-              'content-type': imgMime,
-              'content-length': imgData.length,
-              'cache-control': 'public, max-age=3600, stale-while-revalidate=86400',
-              'x-content-type-options': 'nosniff',
-            });
-            response.end(imgData);
-            statusCode = 200;
-            return;
-          }
-        } catch (_) {}
+        if (await sendCachedMedia('login_popup_image', 86400)) return;
         const transparentGif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
         response.writeHead(200, {
           'content-type': 'image/gif',
@@ -4886,23 +4840,7 @@ async function handleRequest(request, response) {
       }
 
       if (url.pathname === '/api/dashboard-popup-image') {
-        try {
-          const res = await db.query('SELECT dashboard_popup_image_data, dashboard_popup_image_mime, login_popup_image_data, login_popup_image_mime FROM website_settings WHERE id = 1');
-          const row = res.rows[0];
-          const imgData = row?.dashboard_popup_image_data || row?.login_popup_image_data;
-          const imgMime = row?.dashboard_popup_image_mime || row?.login_popup_image_mime || 'image/png';
-          if (imgData) {
-            response.writeHead(200, {
-              'content-type': imgMime,
-              'content-length': imgData.length,
-              'cache-control': 'public, max-age=3600, stale-while-revalidate=86400',
-              'x-content-type-options': 'nosniff',
-            });
-            response.end(imgData);
-            statusCode = 200;
-            return;
-          }
-        } catch (_) {}
+        if (await sendCachedMedia('dashboard_popup_image', 86400)) return;
         const transparentGif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
         response.writeHead(200, {
           'content-type': 'image/gif',
@@ -9188,6 +9126,7 @@ async function startServer() {
     server.listen(PORT, HOST, () => {
       console.log(`Exchange API running at http://${HOST}:${PORT}`);
       console.log('✓ Supabase / PostgreSQL database connection active and ready.');
+      void warmupWebsiteCache(db);
     });
     // Auto-reconnect WhatsApp if session exists in DB or disk
     try {
