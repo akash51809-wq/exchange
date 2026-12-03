@@ -4,6 +4,7 @@ const { escapeHtml, useFullWidthContainers } = require('../lib/page-utils');
 const { renderUserNavigation } = require('../config/user-panel-menu');
 const { addPanelChrome } = require('../lib/panel-chrome');
 const { getSellerAvailableBalances } = require('../lib/wallet-helper');
+const { getWebsiteDashboardSettings } = require('../lib/website-cache');
 
 module.exports = function createPageModule({ db, adminUiRoot }) {
   function formatRupees(minorValue) {
@@ -63,18 +64,8 @@ module.exports = function createPageModule({ db, adminUiRoot }) {
     let dashboardPopupSrc = '/api/dashboard-popup-image';
     let popupUpdatedAt = String(Date.now());
     try {
-      const wsRes = await db.query(`
-        SELECT news_ticker, news_ticker_enabled,
-               dashboard_banner_enabled, dashboard_banner_data, dashboard_banner_mime,
-               (dashboard_popup_image_data IS NOT NULL) AS has_dashboard_popup,
-               dashboard_popup_enabled, dashboard_popup_link, dashboard_popup_frequency,
-               (login_popup_image_data IS NOT NULL) AS has_login_popup,
-               login_popup_enabled, login_popup_link,
-               updated_at, website_name
-        FROM website_settings WHERE id = 1 LIMIT 1
-      `);
-      if (wsRes.rowCount > 0) {
-        const row = wsRes.rows[0];
+      const row = await getWebsiteDashboardSettings(db);
+      if (row) {
         if (row.updated_at) popupUpdatedAt = String(row.updated_at);
         if (row.news_ticker && row.news_ticker.trim()) {
           newsTickerText = row.news_ticker.trim();
@@ -85,12 +76,10 @@ module.exports = function createPageModule({ db, adminUiRoot }) {
         if (row.dashboard_banner_enabled !== null && row.dashboard_banner_enabled !== undefined) {
           dashboardBannerEnabled = Boolean(row.dashboard_banner_enabled);
         }
-        if (row.dashboard_banner_data) {
-          const mime = row.dashboard_banner_mime || 'image/png';
-          const b64 = Buffer.isBuffer(row.dashboard_banner_data)
-            ? row.dashboard_banner_data.toString('base64')
-            : Buffer.from(row.dashboard_banner_data).toString('base64');
-          dashboardBannerSrc = `data:${mime};base64,${b64}`;
+        if (row.has_dashboard_banner || row.dashboard_banner_data) {
+          dashboardBannerSrc = `/api/dashboard-banner?v=${encodeURIComponent(popupUpdatedAt)}`;
+        } else if (row.dashboard_banner_url) {
+          dashboardBannerSrc = row.dashboard_banner_url;
         }
 
         // Smart popup detection: show dashboard popup, or fallback to website/login popup

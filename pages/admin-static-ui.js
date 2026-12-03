@@ -8,6 +8,7 @@ const { USER_PANEL_MENU, renderUserNavigation } = require('../config/user-panel-
 const { renderAdminMenuList } = require('../config/admin-panel-menu');
 const { addPanelChrome } = require('../lib/panel-chrome');
 const { sendNotFoundPage } = require('./not-found');
+const { getWebsiteLoginUiSettings } = require('../lib/website-cache');
 
 module.exports = function createPageModule({ fs, fsp, path, adminUiRoot, adminAssetsRoot, sendJson, db }) {
   const ADMIN_UI_ROOT = adminUiRoot;
@@ -262,19 +263,8 @@ async function serveAdminUi(urlPath, method, response) {
 
         if (db) {
           try {
-            const res = await db.query(
-            `SELECT (login_side_image_data IS NOT NULL) AS has_side_image,
-                    login_side_image_enabled,
-                    (login_popup_image_data IS NOT NULL) AS has_popup,
-                    login_popup_enabled,
-                    login_popup_link,
-                    (dashboard_popup_image_data IS NOT NULL) AS has_dashboard_popup,
-                    dashboard_popup_enabled,
-                    dashboard_popup_link
-             FROM website_settings WHERE id = 1 LIMIT 1`
-          );
-          if (res.rowCount > 0) {
-            const row = res.rows[0];
+            const row = await getWebsiteLoginUiSettings(db);
+          if (row) {
             if (row.login_side_image_enabled === false) {
               htmlBody = htmlBody.replace(/<\/head>/i, `<style>.login-right-pane, .w-80.bg-style { display: none !important; } .w-40.h-100vh { flex: 0 0 100% !important; width: 100% !important; margin: auto !important; max-width: 480px !important; }</style>\n</head>`);
             }
@@ -315,10 +305,11 @@ async function serveAdminUi(urlPath, method, response) {
   }
 }
   const contentLength = htmlBody === undefined ? fileInfo.size : Buffer.byteLength(htmlBody);
+  const isStaticAsset = urlPath.startsWith('/assets/');
   response.writeHead(200, {
     'content-type': contentType,
     'content-length': contentLength,
-    'cache-control': 'no-cache',
+    'cache-control': isStaticAsset ? 'public, max-age=86400, stale-while-revalidate=604800' : 'no-cache',
     'x-content-type-options': 'nosniff',
     'x-frame-options': 'DENY',
     'referrer-policy': 'no-referrer',

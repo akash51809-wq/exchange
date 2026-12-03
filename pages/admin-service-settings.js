@@ -7,6 +7,7 @@ const { fetchOperatorLookup, fetchEzytmRoffer } = require('../lib/plan-api-servi
 const { clearPolicyCache } = require('../lib/wallet-helper');
 const { checkAndDeactivateInactiveUsers } = require('../lib/user-inactivity-service');
 const baileysWhatsappService = require('../lib/baileys-whatsapp-service');
+const { invalidateWebsiteCache } = require('../lib/website-cache');
 
 module.exports = function createAdminServiceSettingsPage({
   db,
@@ -3927,10 +3928,11 @@ module.exports = function createAdminServiceSettingsPage({
           return;
         }
 
-        const maxWidth = options.maxWidth || 1600;
-        const maxHeight = options.maxHeight || 1200;
-        const quality = typeof options.quality === 'number' ? options.quality : 0.82;
+        const maxWidth = options.maxWidth || 1280;
+        const maxHeight = options.maxHeight || 1000;
+        const quality = typeof options.quality === 'number' ? options.quality : 0.78;
         const keepPng = Boolean(options.keepPng);
+        const targetMaxBytes = options.targetMaxBytes || 110 * 1024;
 
         const reader = new FileReader();
         reader.onerror = reject;
@@ -3966,15 +3968,22 @@ module.exports = function createAdminServiceSettingsPage({
             const targetMime = (keepPng && file.type === 'image/png') ? 'image/png' : 'image/webp';
             let dataUrl = '';
             let finalMime = targetMime;
-            try {
-              dataUrl = canvas.toDataURL(targetMime, quality);
-              if (!dataUrl.startsWith('data:' + targetMime)) {
-                dataUrl = canvas.toDataURL('image/jpeg', quality);
+            let curQ = quality;
+            for (let pass = 0; pass < 4; pass++) {
+              try {
+                dataUrl = canvas.toDataURL(targetMime, curQ);
+                if (!dataUrl.startsWith('data:' + targetMime)) {
+                  dataUrl = canvas.toDataURL('image/jpeg', curQ);
+                  finalMime = 'image/jpeg';
+                }
+              } catch (_) {
+                dataUrl = canvas.toDataURL('image/jpeg', curQ);
                 finalMime = 'image/jpeg';
               }
-            } catch (_) {
-              dataUrl = canvas.toDataURL('image/jpeg', quality);
-              finalMime = 'image/jpeg';
+              const testB64 = dataUrl.split(',')[1] || '';
+              const testBytes = Math.round((testB64.length * 3) / 4);
+              if (finalMime === 'image/png' || testBytes <= targetMaxBytes || curQ <= 0.52) break;
+              curQ = Math.max(0.50, curQ - 0.10);
             }
 
             const b64 = dataUrl.split(',')[1] || '';
@@ -4095,10 +4104,10 @@ module.exports = function createAdminServiceSettingsPage({
       }
     }
 
-    setupFilePreview('dashboard_banner_file', 'banner-preview-img', 'reset_dashboard_banner', 'banner-drop-area', { maxWidth: 1920, maxHeight: 600, quality: 0.85 });
-    setupFilePreview('login_side_image_file', 'login-side-preview-img', 'reset_login_side_image', 'login-side-drop-area', { maxWidth: 1080, maxHeight: 1600, quality: 0.85 });
-    setupFilePreview('login_popup_image_file', 'login-popup-preview-img', 'reset_login_popup', 'login-popup-drop-area', { maxWidth: 800, maxHeight: 900, quality: 0.85 });
-    setupFilePreview('dashboard_popup_image_file', 'dashboard-popup-preview-img', 'reset_dashboard_popup', 'dashboard-popup-drop-area', { maxWidth: 800, maxHeight: 900, quality: 0.85 });
+    setupFilePreview('dashboard_banner_file', 'banner-preview-img', 'reset_dashboard_banner', 'banner-drop-area', { maxWidth: 1280, maxHeight: 420, quality: 0.78, targetMaxBytes: 100 * 1024 });
+    setupFilePreview('login_side_image_file', 'login-side-preview-img', 'reset_login_side_image', 'login-side-drop-area', { maxWidth: 900, maxHeight: 1100, quality: 0.78, targetMaxBytes: 110 * 1024 });
+    setupFilePreview('login_popup_image_file', 'login-popup-preview-img', 'reset_login_popup', 'login-popup-drop-area', { maxWidth: 760, maxHeight: 850, quality: 0.78, targetMaxBytes: 100 * 1024 });
+    setupFilePreview('dashboard_popup_image_file', 'dashboard-popup-preview-img', 'reset_dashboard_popup', 'dashboard-popup-drop-area', { maxWidth: 760, maxHeight: 850, quality: 0.78, targetMaxBytes: 100 * 1024 });
 
     // Save Notifications Form
     const notificationForm = document.getElementById('notificationForm');
@@ -4131,21 +4140,21 @@ module.exports = function createAdminServiceSettingsPage({
 
           const bannerFile = document.getElementById('dashboard_banner_file')?.files[0];
           if (bannerFile) {
-            const comp = compressedMediaCache['dashboard_banner_file'] || await compressImageFile(bannerFile, { maxWidth: 1920, maxHeight: 600, quality: 0.85 });
+            const comp = compressedMediaCache['dashboard_banner_file'] || await compressImageFile(bannerFile, { maxWidth: 1280, maxHeight: 420, quality: 0.78, targetMaxBytes: 100 * 1024 });
             payload.dashboard_banner_data_b64 = comp.base64;
             payload.dashboard_banner_mime = comp.mime;
           }
 
           const loginSideFile = document.getElementById('login_side_image_file')?.files[0];
           if (loginSideFile) {
-            const comp = compressedMediaCache['login_side_image_file'] || await compressImageFile(loginSideFile, { maxWidth: 1080, maxHeight: 1600, quality: 0.85 });
+            const comp = compressedMediaCache['login_side_image_file'] || await compressImageFile(loginSideFile, { maxWidth: 900, maxHeight: 1100, quality: 0.78, targetMaxBytes: 110 * 1024 });
             payload.login_side_image_data_b64 = comp.base64;
             payload.login_side_image_mime = comp.mime;
           }
 
           const loginPopupFile = document.getElementById('login_popup_image_file')?.files[0];
           if (loginPopupFile) {
-            const comp = compressedMediaCache['login_popup_image_file'] || await compressImageFile(loginPopupFile, { maxWidth: 800, maxHeight: 900, quality: 0.85 });
+            const comp = compressedMediaCache['login_popup_image_file'] || await compressImageFile(loginPopupFile, { maxWidth: 760, maxHeight: 850, quality: 0.78, targetMaxBytes: 100 * 1024 });
             payload.login_popup_image_data_b64 = comp.base64;
             payload.login_popup_image_mime = comp.mime;
             payload.loginPopupEnabled = true;
@@ -4153,7 +4162,7 @@ module.exports = function createAdminServiceSettingsPage({
 
           const dashPopupFile = document.getElementById('dashboard_popup_image_file')?.files[0];
           if (dashPopupFile) {
-            const comp = compressedMediaCache['dashboard_popup_image_file'] || await compressImageFile(dashPopupFile, { maxWidth: 800, maxHeight: 900, quality: 0.85 });
+            const comp = compressedMediaCache['dashboard_popup_image_file'] || await compressImageFile(dashPopupFile, { maxWidth: 760, maxHeight: 850, quality: 0.78, targetMaxBytes: 100 * 1024 });
             payload.dashboard_popup_image_data_b64 = comp.base64;
             payload.dashboard_popup_image_mime = comp.mime;
             payload.dashboardPopupEnabled = true;
@@ -5334,6 +5343,8 @@ module.exports = function createAdminServiceSettingsPage({
       const mime = String(input.dashboard_popup_image_mime || 'image/png').trim();
       await db.query('UPDATE website_settings SET dashboard_popup_image_data = $1, dashboard_popup_image_mime = $2, dashboard_popup_enabled = TRUE, updated_at = now() WHERE id = 1', [buf, mime]);
     }
+
+    invalidateWebsiteCache(db);
 
     sendJson(response, 200, { ok: true, message: 'Notification settings and media updated successfully.' });
   }
