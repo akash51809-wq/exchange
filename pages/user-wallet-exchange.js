@@ -272,7 +272,7 @@ module.exports = function createUserWalletExchangePage({
                       <label class="font-weight-bold small text-muted text-uppercase">From Wallet (Deducted From)</label>
                       <div class="p-2 px-3 border rounded bg-light font-weight-bold text-indigo d-flex align-items-center justify-content-between">
                         <span><i class="fa fa-line-chart mr-1 text-primary"></i> Seller Wallet</span>
-                        <span class="badge badge-primary">₹${sellerBal}</span>
+                        <span class="badge badge-primary">₹${availableExchangeBal}</span>
                       </div>
                     </div>
                     <div class="col-sm-6">
@@ -293,12 +293,12 @@ module.exports = function createUserWalletExchangePage({
                       <div class="input-group-prepend">
                         <span class="input-group-text font-weight-bold bg-white text-dark">₹</span>
                       </div>
-                      <input type="number" step="0.01" min="1" max="${(Number(sellerMinor) / 100).toFixed(2)}"
+                      <input type="number" step="0.01" min="1" max="${(Number(availableExchangeMinor) / 100).toFixed(2)}"
                              class="form-control font-weight-bold text-primary" id="transferAmount" name="amount"
                              placeholder="Enter amount to transfer (e.g. 500.00)" required>
                     </div>
                     <small class="form-text text-muted">
-                      Maximum available seller balance: <strong>₹${sellerBal}</strong>
+                      Maximum available seller balance: <strong>₹${availableExchangeBal}</strong>
                     </small>
                   </div>
 
