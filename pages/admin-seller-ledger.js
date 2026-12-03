@@ -167,11 +167,11 @@ module.exports = function createAdminSellerLedgerPage({
         JOIN users u ON u.id = w.user_id
         ${selectedUserId !== 'all' ? `WHERE w.user_id = '${selectedUserId}'` : ''}
       )
-      SELECT r.*,
-        (r.user_running_balance_minor - (CASE WHEN r.entry_type = 'debit' THEN -r.amount_minor ELSE r.amount_minor END)) AS old_balance_minor
-      FROM running r
+      SELECT w.*,
+        (w.user_running_balance_minor - (CASE WHEN w.entry_type = 'debit' THEN -w.amount_minor ELSE w.amount_minor END)) AS old_balance_minor
+      FROM running w
       WHERE ${whereConditions.join(' AND ')}
-      ORDER BY r.created_at DESC, r.id DESC
+      ORDER BY w.created_at DESC, w.id DESC
       ${limitClause}
     `;
 

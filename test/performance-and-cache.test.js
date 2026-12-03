@@ -273,3 +273,48 @@ test('Buyer API service caches operator_definitions and margin_difference across
   assert.equal(opQueries, 1, 'operator_definitions should be cached across 5 calls');
   assert.equal(marginDiffQueries, 1, 'margin_difference should be cached across 5 calls');
 });
+
+test('User Wallet Exchange page renders cleanly in Separate Dual Wallet mode without ReferenceError', async () => {
+  const createUserWalletExchangePage = require('../pages/user-wallet-exchange');
+  const mockDb = {
+    async query(sql) {
+      if (sql.includes('FROM website_settings')) {
+        return {
+          rowCount: 1,
+          rows: [{
+            wallet_mode: 'separate',
+            seller_sale_redeem_hold_minutes: 0,
+            seller_sale_exchange_hold_minutes: 0,
+            dispute_lien_multiplier: '1.00',
+            dispute_refund_lien_multiplier: '1.00',
+            dispute_refund_lien_days: 7,
+          }],
+        };
+      }
+      if (sql.includes('FROM wallets')) {
+        return {
+          rowCount: 1,
+          rows: [{ balance_minor: '150000', buyer_balance_minor: '50000', seller_balance_minor: '100000' }],
+        };
+      }
+      return { rowCount: 0, rows: [] };
+    },
+  };
+
+  const { sendUserWalletExchangePage } = createUserWalletExchangePage({
+    db: mockDb,
+    formatMinorUnits: (v) => (Number(v) / 100).toFixed(2),
+    sendJson: () => {},
+    httpError: (m) => new Error(m),
+  });
+
+  let html = '';
+  await sendUserWalletExchangePage({ id: 'u-1', username: 'user1', role: 'user' }, {
+    writeHead() {},
+    end(body) { html = String(body || ''); },
+  });
+
+  assert.match(html, /₹1000\.00/);
+  assert.match(html, /₹500\.00/);
+  assert.match(html, /max="1000\.00"/);
+});
