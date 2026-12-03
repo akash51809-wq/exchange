@@ -3244,16 +3244,17 @@ module.exports = function createAdminServiceSettingsPage({
         btnConnect.style.display = 'none';
         btnLogout.style.display = 'inline-block';
 
-        // If connected but profile picture is still loading from WhatsApp, poll for up to 10 iterations (12s)
-        if (!data.profilePicUrl && waDpPollCount < 10) {
+        // If connected but profile picture is still loading from WhatsApp, poll rapidly every 500ms for up to 16s
+        if (!data.profilePicUrl && waDpPollCount < 32) {
           waDpPollCount++;
-          startWaPolling(1200);
+          startWaPolling(500);
         } else {
           stopWaPolling();
         }
 
       } else if (data.qrCodeDataUrl) {
         // QR Ready to Scan State
+        waConnectingStuckAt = 0;
         badge.className = 'badge badge-warning text-dark px-3 py-2 font-weight-bold';
         badge.style.fontSize = '13.5px';
         badge.innerHTML = '<i class="fa fa-qrcode mr-1"></i> Ready to Scan QR Code';
@@ -3272,11 +3273,12 @@ module.exports = function createAdminServiceSettingsPage({
         btnConnect.disabled = false;
         btnLogout.style.display = 'none';
 
-        // Fast active polling (1200ms) while QR code is displayed to instantly detect mobile phone scan!
-        startWaPolling(1200);
+        // Fast active polling (700ms) while QR code is displayed to instantly detect mobile phone scan!
+        startWaPolling(700);
 
       } else if (data.status === 'connecting') {
         // Connecting State (No QR dataUrl yet)
+        if (!waConnectingStuckAt) waConnectingStuckAt = Date.now();
         badge.className = 'badge badge-info px-3 py-2 font-weight-bold';
         badge.style.fontSize = '13.5px';
         badge.innerHTML = '<i class="fa fa-spinner fa-spin mr-1"></i> Generating QR Code...';
@@ -3288,14 +3290,21 @@ module.exports = function createAdminServiceSettingsPage({
         if (qrImage) qrImage.style.display = 'none';
 
         btnConnect.style.display = 'inline-block';
-        btnConnect.innerHTML = '<i class="fa fa-spinner fa-spin mr-1"></i> Generating QR...';
-        btnConnect.disabled = true;
+        // After 5 seconds without QR, unlock button as "Retry Fresh QR" so user is never trapped
+        if (Date.now() - waConnectingStuckAt > 5000) {
+          btnConnect.innerHTML = '<i class="fa fa-refresh mr-1"></i> Retry Fresh QR';
+          btnConnect.disabled = false;
+        } else {
+          btnConnect.innerHTML = '<i class="fa fa-spinner fa-spin mr-1"></i> Generating QR...';
+          btnConnect.disabled = true;
+        }
         btnLogout.style.display = 'none';
 
-        startWaPolling(1000);
+        startWaPolling(450);
 
       } else {
         // Disconnected State
+        waConnectingStuckAt = 0;
         badge.className = 'badge badge-secondary px-3 py-2 font-weight-bold';
         badge.style.fontSize = '13.5px';
         badge.innerHTML = '<i class="fa fa-times-circle mr-1"></i> Disconnected / Not Linked';
@@ -3309,6 +3318,39 @@ module.exports = function createAdminServiceSettingsPage({
         btnLogout.style.display = 'none';
 
         stopWaPolling();
+
+        // Automatically generate QR code on first open if not linked yet so admin sees QR without delay
+        if (!waAutoConnectTriggered) {
+          waAutoConnectTriggered = true;
+          void triggerWaConnect(false);
+        }
+      }
+    }
+
+    let waConnectingStuckAt = 0;
+    let waAutoConnectTriggered = false;
+
+    async function triggerWaConnect(freshQr) {
+      const btnConnect = document.getElementById('btnBaileysConnect');
+      if (btnConnect) {
+        btnConnect.disabled = true;
+        btnConnect.innerHTML = '<i class="fa fa-spinner fa-spin mr-1"></i> Generating QR...';
+      }
+      updateBaileysUI({ status: 'connecting', isConnected: false });
+      try {
+        const res = await fetch('/api/admin/baileys/connect', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ fresh: Boolean(freshQr) }),
+        });
+        const data = await res.json();
+        updateBaileysUI(data);
+        startWaPolling(data.qrCodeDataUrl ? 700 : 450);
+      } catch (err) {
+        updateBaileysUI({ status: 'disconnected', isConnected: false });
+      } finally {
+        if (btnConnect) btnConnect.disabled = false;
       }
     }
 
@@ -3332,27 +3374,12 @@ module.exports = function createAdminServiceSettingsPage({
       }
     });
 
-    // Button: Scan / Link WhatsApp (Connect)
+    // Button: Scan / Link WhatsApp (Connect / Reload Fresh QR)
     const btnBaileysConnect = document.getElementById('btnBaileysConnect');
     if (btnBaileysConnect) {
-      btnBaileysConnect.addEventListener('click', async () => {
-        btnBaileysConnect.disabled = true;
-        btnBaileysConnect.innerHTML = '<i class="fa fa-spinner fa-spin mr-1"></i> Generating QR...';
-        updateBaileysUI({ status: 'connecting', isConnected: false });
-        try {
-          const res = await fetch('/api/admin/baileys/connect', {
-            method: 'POST',
-            credentials: 'same-origin',
-          });
-          const data = await res.json();
-          updateBaileysUI(data);
-          startWaPolling(1200);
-        } catch (err) {
-          alert('Failed to connect to WhatsApp: ' + err.message);
-          updateBaileysUI({ status: 'disconnected', isConnected: false });
-        } finally {
-          btnBaileysConnect.disabled = false;
-        }
+      btnBaileysConnect.addEventListener('click', () => {
+        const wantsFresh = btnBaileysConnect.textContent.includes('Reload') || btnBaileysConnect.textContent.includes('Retry');
+        void triggerWaConnect(wantsFresh);
       });
     }
 
@@ -3401,9 +3428,10 @@ module.exports = function createAdminServiceSettingsPage({
       });
     }
 
-    // Active polling starts immediately on page load
-    fetchBaileysStatus();
-    startWaPolling(1500);
+    // Let updateBaileysUI manage polling intervals; only trigger immediate check if DP/connection still resolving
+    if (typeof INITIAL_WA_DATA === 'undefined' || !INITIAL_WA_DATA || !INITIAL_WA_DATA.isConnected || !INITIAL_WA_DATA.profilePicUrl) {
+      fetchBaileysStatus();
+    }
 
     // Send Test Message
     const btnSendTestWa = document.getElementById('btnSendTestWhatsapp');
@@ -4238,7 +4266,7 @@ module.exports = function createAdminServiceSettingsPage({
       'x-content-type-options': 'nosniff',
       'x-frame-options': 'DENY',
       'referrer-policy': 'no-referrer',
-      'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
+      'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.whatsapp.net; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
     });
     response.end(await addPanelChrome(html, { role: 'admin', currentPath: '/admin/settings/service-settings' }));
   }
@@ -5032,8 +5060,9 @@ module.exports = function createAdminServiceSettingsPage({
   /**
    * POST /api/admin/baileys/connect - Start / Connect Baileys WhatsApp session & generate QR
    */
-  async function handleBaileysConnect(request, response) {
-    const status = await baileysWhatsappService.connect({ force: true });
+  async function handleBaileysConnect(request, response, input = {}) {
+    const fresh = Boolean(input && input.fresh);
+    const status = await baileysWhatsappService.connect({ force: !fresh, fresh });
     sendJson(response, 200, {
       ok: true,
       ...status,

@@ -228,3 +228,58 @@ test('Baileys WhatsApp Service - Robust phone normalization handles all variatio
     baileysWhatsappService.status = originalStatus;
   }
 });
+
+test('Admin Service Settings - Allows WhatsApp DP in CSP and passes fresh flag on connect', async () => {
+  const mockDb = { query: async () => ({ rowCount: 0, rows: [] }) };
+  const handler = createAdminServiceSettingsPage({
+    db: mockDb,
+    encryptServiceConfig: () => '',
+    decryptServiceConfig: () => ({}),
+    sendJson: (res, code, data) => {
+      res.statusCode = code;
+      res.data = data;
+    },
+    httpError: (m) => new Error(m),
+  });
+
+  let headersSent = {};
+  let capturedHtml = '';
+  const origGetStatus = baileysWhatsappService.getStatus;
+  const origConnect = baileysWhatsappService.connect;
+
+  baileysWhatsappService.getStatus = () => ({
+    status: 'connected',
+    isConnected: true,
+    connectedNumber: '919876543210',
+    connectedName: 'Exchange Shop',
+    profilePicUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+    connectedAt: new Date().toISOString(),
+    qrCodeDataUrl: null,
+    lastError: null,
+  });
+
+  let connectArgs = null;
+  baileysWhatsappService.connect = async (opts) => {
+    connectArgs = opts;
+    return { status: 'qr_ready', isConnected: false, qrCodeDataUrl: 'data:image/png;base64,QR' };
+  };
+
+  try {
+    await handler.sendAdminServiceSettingsPage({ id: 'admin-1', role: 'admin' }, {
+      writeHead(_code, h) { headersSent = h || {}; },
+      end(body) { capturedHtml = String(body || ''); },
+    });
+
+    assert.match(headersSent['content-security-policy'] || '', /https:\/\/\*\.whatsapp\.net/);
+    assert.match(capturedHtml, /data:image\/jpeg;base64,\/9j\/4AAQ/);
+
+    const connRes = {};
+    await handler.handleBaileysConnect({}, connRes, { fresh: true });
+    assert.strictEqual(connRes.statusCode, 200);
+    assert.strictEqual(connectArgs.fresh, true);
+    assert.strictEqual(connRes.data.qrCodeDataUrl, 'data:image/png;base64,QR');
+  } finally {
+    baileysWhatsappService.getStatus = origGetStatus;
+    baileysWhatsappService.connect = origConnect;
+  }
+});

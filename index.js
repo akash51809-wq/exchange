@@ -6808,7 +6808,8 @@ async function handleRequest(request, response) {
         const admin = await getSession(request);
         if (!admin) throw httpError('login required', 401);
         if (admin.role !== 'admin') throw httpError('admin access required', 403);
-        await handleBaileysConnect(request, response);
+        const input = await readJson(request).catch(() => ({}));
+        await handleBaileysConnect(request, response, input);
         statusCode = response.statusCode || 200;
         return;
       }
