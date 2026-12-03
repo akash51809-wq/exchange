@@ -50,28 +50,34 @@ module.exports = function createAdminDashboardPage({
   async function sendAdminDashboardPage(admin, response, searchParams = new URLSearchParams()) {
     const { istDateStr, startOfDay, endOfDay } = getTodayRangeIST();
 
-    // 1. Parallel DB queries for all metrics
+    // 1. Consolidated parallel DB queries (6 parallel queries instead of 11 to halve pool checkouts & roundtrips)
     const [
-      pendingRechargeRes,
+      rechargeMetricsRes,
       pendingComplaintRes,
-      pendingFundRes,
-      pendingPayoutRes,
-      pendingKycRes,
-      pendingBankRes,
-      todayTxnsRes,
-      todayRedeemRes,
+      payoutMetricsRes,
+      pendingCountsRes,
       operatorSummaryRes,
-      pendingSellerApiRes,
       recentSellerApiRes,
     ] = await Promise.all([
-      // 1. Pending Recharge
+      // 1+7. Combined Recharge Orders Metrics (All-time Pending + Today Stats in 1 scan)
       db.query(`
         SELECT
-          COUNT(*)::int AS count,
-          COALESCE(SUM(amount_minor), 0)::bigint AS amount_minor
+          COUNT(*) FILTER (WHERE UPPER(status) IN ('PENDING', 'IN_PROCESS'))::int AS pending_recharge_count,
+          COALESCE(SUM(amount_minor) FILTER (WHERE UPPER(status) IN ('PENDING', 'IN_PROCESS')), 0)::bigint AS pending_recharge_amount_minor,
+          COUNT(*) FILTER (WHERE created_at >= $1 AND created_at <= $2)::int AS total_txns,
+          COALESCE(SUM(amount_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2), 0)::bigint AS total_volume_minor,
+          COUNT(*) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND UPPER(status) = 'SUCCESS')::int AS success_txns,
+          COALESCE(SUM(amount_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND UPPER(status) = 'SUCCESS'), 0)::bigint AS success_volume_minor,
+          COUNT(*) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND UPPER(status) IN ('PENDING', 'IN_PROCESS'))::int AS pending_txns,
+          COALESCE(SUM(amount_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND UPPER(status) IN ('PENDING', 'IN_PROCESS')), 0)::bigint AS pending_volume_minor,
+          COUNT(*) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND UPPER(status) = 'FAILED')::int AS failed_txns,
+          COALESCE(SUM(amount_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND UPPER(status) = 'FAILED'), 0)::bigint AS failed_volume_minor,
+          COALESCE(SUM(cost_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND UPPER(status) = 'SUCCESS'), 0)::bigint AS purchase_cost_minor,
+          COALESCE(SUM(margin_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND UPPER(status) = 'SUCCESS'), 0)::bigint AS purchase_margin_minor,
+          COUNT(DISTINCT user_id) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND UPPER(status) = 'SUCCESS')::int AS active_buyers
         FROM recharge_orders
-        WHERE UPPER(status) IN ('PENDING', 'IN_PROCESS')
-      `).catch(() => ({ rows: [{ count: 0, amount_minor: 0 }] })),
+        WHERE created_at >= $1 OR UPPER(status) IN ('PENDING', 'IN_PROCESS')
+      `, [startOfDay, endOfDay]).catch(() => ({ rows: [{}] })),
 
       // 2. Pending Complaint / Dispute
       db.query(`
@@ -84,84 +90,43 @@ module.exports = function createAdminDashboardPage({
            OR (d.id IS NOT NULL AND LOWER(COALESCE(d.status, 'pending')) = 'pending' AND (r.dispute_status IS NULL OR LOWER(r.dispute_status) = 'pending'))
       `).catch(() => ({ rows: [{ count: 0, amount_minor: 0 }] })),
 
-      // 3. Pending Payment (Fund Requests)
+      // 4+8. Combined Payout Requests Metrics (All-time Pending + Today Redeem in 1 scan)
       db.query(`
         SELECT
-          COUNT(*)::int AS count,
-          COALESCE(SUM(amount_minor), 0)::bigint AS amount_minor
-        FROM wallet_fund_requests
-        WHERE LOWER(status) = 'pending'
-      `).catch(() => ({ rows: [{ count: 0, amount_minor: 0 }] })),
-
-      // 4. Pending Payout Requests
-      db.query(`
-        SELECT
-          COUNT(*)::int AS count,
-          COALESCE(SUM(amount_minor), 0)::bigint AS amount_minor
+          COUNT(*) FILTER (WHERE LOWER(status) = 'pending')::int AS all_pending_count,
+          COALESCE(SUM(amount_minor) FILTER (WHERE LOWER(status) = 'pending'), 0)::bigint AS all_pending_amount_minor,
+          COUNT(*) FILTER (WHERE created_at >= $1 AND created_at <= $2)::int AS total_requests,
+          COALESCE(SUM(amount_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2), 0)::bigint AS total_volume_minor,
+          COUNT(*) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND LOWER(status) = 'success')::int AS processed_count,
+          COALESCE(SUM(amount_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND LOWER(status) = 'success'), 0)::bigint AS processed_volume_minor,
+          COUNT(*) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND LOWER(status) = 'pending')::int AS pending_count,
+          COALESCE(SUM(amount_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND LOWER(status) = 'pending'), 0)::bigint AS pending_volume_minor,
+          COUNT(*) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND LOWER(status) = 'rejected')::int AS rejected_count,
+          COALESCE(SUM(amount_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND LOWER(status) = 'rejected'), 0)::bigint AS rejected_volume_minor
         FROM payout_requests
-        WHERE LOWER(status) = 'pending'
-      `).catch(() => ({ rows: [{ count: 0, amount_minor: 0 }] })),
+        WHERE created_at >= $1 OR LOWER(status) = 'pending'
+      `, [startOfDay, endOfDay]).catch(() => ({ rows: [{}] })),
 
-      // 5. Pending KYC
+      // 3+5+6+10. Combined Small Pending Counts (Fund, KYC, Bank, Seller API Requests in 1 roundtrip)
       db.query(`
         SELECT
-          COUNT(*)::int AS count
-        FROM user_kyc
-        WHERE LOWER(status) = 'pending'
-      `).catch(() => ({ rows: [{ count: 0 }] })),
-
-      // 6. Pending Bank Approval
-      db.query(`
-        SELECT
-          COUNT(*)::int AS count
-        FROM user_bank_accounts
-        WHERE LOWER(status) = 'pending'
-      `).catch(() => ({ rows: [{ count: 0 }] })),
-
-      // 7. Today Recharge Transactions & Purchase
-      db.query(`
-        SELECT
-          COUNT(*)::int AS total_txns,
-          COALESCE(SUM(amount_minor), 0)::bigint AS total_volume_minor,
-          COUNT(*) FILTER (WHERE UPPER(status) = 'SUCCESS')::int AS success_txns,
-          COALESCE(SUM(amount_minor) FILTER (WHERE UPPER(status) = 'SUCCESS'), 0)::bigint AS success_volume_minor,
-          COUNT(*) FILTER (WHERE UPPER(status) IN ('PENDING', 'IN_PROCESS'))::int AS pending_txns,
-          COALESCE(SUM(amount_minor) FILTER (WHERE UPPER(status) IN ('PENDING', 'IN_PROCESS')), 0)::bigint AS pending_volume_minor,
-          COUNT(*) FILTER (WHERE UPPER(status) = 'FAILED')::int AS failed_txns,
-          COALESCE(SUM(amount_minor) FILTER (WHERE UPPER(status) = 'FAILED'), 0)::bigint AS failed_volume_minor,
-          COALESCE(SUM(cost_minor) FILTER (WHERE UPPER(status) = 'SUCCESS'), 0)::bigint AS purchase_cost_minor,
-          COALESCE(SUM(margin_minor) FILTER (WHERE UPPER(status) = 'SUCCESS'), 0)::bigint AS purchase_margin_minor,
-          COUNT(DISTINCT user_id) FILTER (WHERE UPPER(status) = 'SUCCESS')::int AS active_buyers
-        FROM recharge_orders
-        WHERE created_at >= $1 AND created_at <= $2
-      `, [startOfDay, endOfDay]).catch(() => ({ rows: [{
-        total_txns: 0, total_volume_minor: 0,
-        success_txns: 0, success_volume_minor: 0,
-        pending_txns: 0, pending_volume_minor: 0,
-        failed_txns: 0, failed_volume_minor: 0,
-        purchase_cost_minor: 0, purchase_margin_minor: 0,
-        active_buyers: 0,
-      }] })),
-
-      // 8. Today Redeem (Payout Requests)
-      db.query(`
-        SELECT
-          COUNT(*)::int AS total_requests,
-          COALESCE(SUM(amount_minor), 0)::bigint AS total_volume_minor,
-          COUNT(*) FILTER (WHERE LOWER(status) = 'success')::int AS processed_count,
-          COALESCE(SUM(amount_minor) FILTER (WHERE LOWER(status) = 'success'), 0)::bigint AS processed_volume_minor,
-          COUNT(*) FILTER (WHERE LOWER(status) = 'pending')::int AS pending_count,
-          COALESCE(SUM(amount_minor) FILTER (WHERE LOWER(status) = 'pending'), 0)::bigint AS pending_volume_minor,
-          COUNT(*) FILTER (WHERE LOWER(status) = 'rejected')::int AS rejected_count,
-          COALESCE(SUM(amount_minor) FILTER (WHERE LOWER(status) = 'rejected'), 0)::bigint AS rejected_volume_minor
-        FROM payout_requests
-        WHERE created_at >= $1 AND created_at <= $2
-      `, [startOfDay, endOfDay]).catch(() => ({ rows: [{
-        total_requests: 0, total_volume_minor: 0,
-        processed_count: 0, processed_volume_minor: 0,
-        pending_count: 0, pending_volume_minor: 0,
-        rejected_count: 0, rejected_volume_minor: 0,
-      }] })),
+          f.fund_count,
+          f.fund_amount_minor,
+          k.kyc_count,
+          b.bank_count,
+          s.seller_api_count,
+          s.seller_api_pending_count,
+          s.seller_api_in_progress_count
+        FROM
+          (SELECT COUNT(*)::int AS fund_count, COALESCE(SUM(amount_minor), 0)::bigint AS fund_amount_minor FROM wallet_fund_requests WHERE LOWER(status) = 'pending') f,
+          (SELECT COUNT(*)::int AS kyc_count FROM user_kyc WHERE LOWER(status) = 'pending') k,
+          (SELECT COUNT(*)::int AS bank_count FROM user_bank_accounts WHERE LOWER(status) = 'pending') b,
+          (SELECT
+             COUNT(*)::int AS seller_api_count,
+             COUNT(*) FILTER (WHERE LOWER(status) = 'pending')::int AS seller_api_pending_count,
+             COUNT(*) FILTER (WHERE LOWER(status) = 'in_progress')::int AS seller_api_in_progress_count
+           FROM seller_api_integration_requests WHERE LOWER(status) IN ('pending', 'in_progress')) s
+      `).catch(() => ({ rows: [{}] })),
 
       // 9. Today Operator-wise Summary
       db.query(`
@@ -182,16 +147,6 @@ module.exports = function createAdminDashboardPage({
         ORDER BY total_val DESC
       `, [startOfDay, endOfDay]).catch(() => ({ rows: [] })),
 
-      // 10. Pending & In Progress Seller API Requests
-      db.query(`
-        SELECT
-          COUNT(*)::int AS count,
-          COUNT(*) FILTER (WHERE LOWER(status) = 'pending')::int AS pending_count,
-          COUNT(*) FILTER (WHERE LOWER(status) = 'in_progress')::int AS in_progress_count
-        FROM seller_api_integration_requests
-        WHERE LOWER(status) IN ('pending', 'in_progress')
-      `).catch(() => ({ rows: [{ count: 0, pending_count: 0, in_progress_count: 0 }] })),
-
       // 11. Recent Seller API Requests for Dashboard Widget
       db.query(`
         SELECT ir.id, ir.user_id, ir.api_website, ir.api_username, ir.status, ir.created_at,
@@ -206,16 +161,33 @@ module.exports = function createAdminDashboardPage({
     ]);
 
     // Data extraction
-    const pRecharge = pendingRechargeRes.rows[0] || { count: 0, amount_minor: 0 };
+    const rechargeRow = (rechargeMetricsRes && rechargeMetricsRes.rows && rechargeMetricsRes.rows[0]) || {};
+    const payoutRow = (payoutMetricsRes && payoutMetricsRes.rows && payoutMetricsRes.rows[0]) || {};
+    const countsRow = (pendingCountsRes && pendingCountsRes.rows && pendingCountsRes.rows[0]) || {};
+
+    const pRecharge = {
+      count: Number(rechargeRow.pending_recharge_count || 0),
+      amount_minor: rechargeRow.pending_recharge_amount_minor || 0,
+    };
     const pComplaint = pendingComplaintRes.rows[0] || { count: 0, amount_minor: 0 };
-    const pFund = pendingFundRes.rows[0] || { count: 0, amount_minor: 0 };
-    const pPayout = pendingPayoutRes.rows[0] || { count: 0, amount_minor: 0 };
-    const pKyc = pendingKycRes.rows[0] || { count: 0 };
-    const pBank = pendingBankRes.rows[0] || { count: 0 };
-    const pSellerApi = (pendingSellerApiRes && pendingSellerApiRes.rows[0]) || { count: 0, pending_count: 0, in_progress_count: 0 };
+    const pFund = {
+      count: Number(countsRow.fund_count || 0),
+      amount_minor: countsRow.fund_amount_minor || 0,
+    };
+    const pPayout = {
+      count: Number(payoutRow.all_pending_count || 0),
+      amount_minor: payoutRow.all_pending_amount_minor || 0,
+    };
+    const pKyc = { count: Number(countsRow.kyc_count || 0) };
+    const pBank = { count: Number(countsRow.bank_count || 0) };
+    const pSellerApi = {
+      count: Number(countsRow.seller_api_count || 0),
+      pending_count: Number(countsRow.seller_api_pending_count || 0),
+      in_progress_count: Number(countsRow.seller_api_in_progress_count || 0),
+    };
     const recentSellerApiRows = (recentSellerApiRes && recentSellerApiRes.rows) || [];
 
-    const todayTxn = todayTxnsRes.rows[0] || {};
+    const todayTxn = rechargeRow;
     const totalTxns = Number(todayTxn.total_txns || 0);
     const totalVolMinor = BigInt(todayTxn.total_volume_minor || 0);
     const successTxns = Number(todayTxn.success_txns || 0);
@@ -231,7 +203,7 @@ module.exports = function createAdminDashboardPage({
     const txnSuccessRate = totalTxns > 0 ? ((successTxns * 100) / totalTxns).toFixed(1) : '0.0';
     const marginPercent = successVolMinor > 0n ? (Number(purchaseMarginMinor * 10000n / successVolMinor) / 100).toFixed(2) : '0.00';
 
-    const todayRedeem = todayRedeemRes.rows[0] || {};
+    const todayRedeem = payoutRow;
     const totalRedeemCount = Number(todayRedeem.total_requests || 0);
     const totalRedeemVolMinor = BigInt(todayRedeem.total_volume_minor || 0);
     const processedRedeemCount = Number(todayRedeem.processed_count || 0);

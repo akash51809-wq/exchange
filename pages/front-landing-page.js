@@ -1,6 +1,7 @@
 'use strict';
 
 const { escapeHtml } = require('../lib/page-utils');
+const { getPublicWebsiteSettingsRaw } = require('../lib/website-cache');
 
 module.exports = function createFrontLandingPage({ db, sendJson }) {
   function stripLapu(text) {
@@ -17,9 +18,10 @@ module.exports = function createFrontLandingPage({ db, sendJson }) {
    */
   async function getWebsiteSettings() {
     try {
-      const res = await db.query('SELECT * FROM website_settings WHERE id = 1');
-      if (res.rows[0]) {
-        const r = res.rows[0];
+      const r = await getPublicWebsiteSettingsRaw(db);
+      if (r) {
+        const hasLoginPopup = Boolean(r.has_login_popup || r.login_popup_image_data);
+        const hasDashboardPopup = Boolean(r.has_dashboard_popup || r.dashboard_popup_image_data);
         return {
           websiteName: stripLapu(r.website_name) || 'Easy Recharge Solution',
           websiteTagline: stripLapu(r.website_tagline) || "India's Leading B2B Multi-Recharge & Stock Exchange Platform",
@@ -36,10 +38,10 @@ module.exports = function createFrontLandingPage({ db, sendJson }) {
           metaDescription: stripLapu(r.meta_description) || 'Instant Mobile, DTH, Stock Exchange & Utility Recharge API Platform with 99.99% uptime.',
           newsTicker: stripLapu(r.news_ticker) || 'Welcome to Easy Recharge Solution - India\'s premier B2B multi-recharge trading platform.',
           newsTickerEnabled: r.news_ticker_enabled !== false,
-          hasPopup: Boolean(r.login_popup_image_data || r.dashboard_popup_image_data),
-          popupEnabled: Boolean((r.login_popup_image_data || r.dashboard_popup_image_data) && (r.login_popup_enabled === true || r.dashboard_popup_enabled === true || (r.login_popup_enabled !== false && r.dashboard_popup_enabled !== false))),
+          hasPopup: Boolean(hasLoginPopup || hasDashboardPopup),
+          popupEnabled: Boolean((hasLoginPopup || hasDashboardPopup) && (r.login_popup_enabled === true || r.dashboard_popup_enabled === true || (r.login_popup_enabled !== false && r.dashboard_popup_enabled !== false))),
           popupLink: r.login_popup_link || r.dashboard_popup_link || '',
-          popupSrc: r.login_popup_image_data ? '/api/login-popup-image' : '/api/dashboard-popup-image',
+          popupSrc: hasLoginPopup ? '/api/login-popup-image' : '/api/dashboard-popup-image',
           popupUpdatedAt: r.updated_at ? String(r.updated_at) : String(Date.now()),
         };
       }

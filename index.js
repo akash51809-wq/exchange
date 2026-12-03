@@ -4746,12 +4746,18 @@ async function handleRequest(request, response) {
 
       const sendCachedMedia = async (assetKey, maxAgeSec = 86400) => {
         try {
-          const asset = await getWebsiteMediaAsset(db, assetKey);
+          const vParam = url.searchParams.get('v') || url.searchParams.get('t') || '';
+          const tNum = Number(url.searchParams.get('t') || 0);
+          const hasVersionParam = Boolean(vParam);
+          const cacheHeader = hasVersionParam
+            ? `public, max-age=${maxAgeSec}, stale-while-revalidate=604800`
+            : 'public, max-age=0, must-revalidate';
+          const asset = await getWebsiteMediaAsset(db, assetKey, tNum > 1_000_000_000_000 ? { minTimestamp: tNum } : {});
           if (asset && asset.data) {
             if (asset.etag && request.headers['if-none-match'] === asset.etag) {
               response.writeHead(304, {
                 etag: asset.etag,
-                'cache-control': `public, max-age=${maxAgeSec}, stale-while-revalidate=604800`,
+                'cache-control': cacheHeader,
               });
               response.end();
               statusCode = 304;
@@ -4760,7 +4766,7 @@ async function handleRequest(request, response) {
             const headers = {
               'content-type': asset.mime || 'image/png',
               'content-length': asset.data.length,
-              'cache-control': `public, max-age=${maxAgeSec}, stale-while-revalidate=604800`,
+              'cache-control': cacheHeader,
               'x-content-type-options': 'nosniff',
             };
             if (asset.etag) headers.etag = asset.etag;
