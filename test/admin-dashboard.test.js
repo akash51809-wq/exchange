@@ -16,7 +16,64 @@ function createMockDb(customQueries = {}) {
         }
       }
 
-      // 7. Today Recharge Transactions & Purchase (Check FIRST before other recharge_orders queries)
+      // 1+7. Combined Recharge Orders Metrics
+      if (/pending_recharge_count/i.test(s)) {
+        return {
+          rows: [{
+            pending_recharge_count: 7,
+            pending_recharge_amount_minor: '185000',
+            total_txns: 120,
+            total_volume_minor: '15000000', // ₹150,000.00
+            success_txns: 110,
+            success_volume_minor: '14200000', // ₹142,000.00
+            pending_txns: 7,
+            pending_volume_minor: '600000',   // ₹6,000.00
+            failed_txns: 3,
+            failed_volume_minor: '200000',    // ₹2,000.00
+            purchase_cost_minor: '13632000',  // ₹136,320.00
+            purchase_margin_minor: '568000',  // ₹5,680.00 (4.0%)
+            active_buyers: 28,
+          }],
+          rowCount: 1,
+        };
+      }
+
+      // 4+8. Combined Payout Requests Metrics
+      if (/all_pending_count/i.test(s)) {
+        return {
+          rows: [{
+            all_pending_count: 4,
+            all_pending_amount_minor: '1200000', // ₹12,000.00
+            total_requests: 10,
+            total_volume_minor: '5000000', // ₹50,000.00
+            processed_count: 6,
+            processed_volume_minor: '3800000', // ₹38,000.00
+            pending_count: 4,
+            pending_volume_minor: '1200000',   // ₹12,000.00
+            rejected_count: 0,
+            rejected_volume_minor: '0',
+          }],
+          rowCount: 1,
+        };
+      }
+
+      // 3+5+6+10. Combined Small Pending Counts
+      if (/fund_count/i.test(s) && /kyc_count/i.test(s)) {
+        return {
+          rows: [{
+            fund_count: 5,
+            fund_amount_minor: '2500000',
+            kyc_count: 2,
+            bank_count: 6,
+            seller_api_count: 3,
+            seller_api_pending_count: 2,
+            seller_api_in_progress_count: 1,
+          }],
+          rowCount: 1,
+        };
+      }
+
+      // Legacy patterns kept for completeness
       if (/total_txns/i.test(s)) {
         return {
           rows: [{

@@ -8,9 +8,12 @@ const {
   getWebsiteMediaAsset,
   getWebsiteLoginUiSettings,
   getWebsiteDashboardSettings,
+  getPublicWebsiteSettingsRaw,
   invalidateWebsiteCache,
 } = require('../lib/website-cache');
 const createBuyerApiService = require('../lib/buyer-api-service');
+const createFrontLandingPage = require('../pages/front-landing-page');
+const createAdminDashboardPage = require('../pages/admin-dashboard');
 
 test('website-cache caches media assets, computes ETags, isolates DB instances, and invalidates cleanly', async () => {
   let db1Queries = 0;
@@ -69,10 +72,128 @@ test('website-cache caches media assets, computes ETags, isolates DB instances, 
   await getWebsiteDashboardSettings(db1);
   assert.equal(db1Queries, 3);
 
+  // Explicit forceRefresh / newer timestamp refreshes immediately
+  await getWebsiteMediaAsset(db1, 'login_side_image', { minTimestamp: Date.now() + 5000 });
+  assert.equal(db1Queries, 4);
+
   // Invalidation clears cache for db1
   invalidateWebsiteCache(db1);
   await getWebsiteMediaAsset(db1, 'login_side_image');
-  assert.equal(db1Queries, 4);
+  assert.equal(db1Queries, 5);
+});
+
+test('getWebsiteSettings caches public-only fields without exposing internal secrets or binary blobs', async () => {
+  let executedSql = '';
+  let queries = 0;
+  const mockDb = {
+    async query(sql) {
+      queries++;
+      executedSql = sql;
+      return {
+        rowCount: 1,
+        rows: [{
+          website_name: 'Fast Exchange',
+          website_tagline: 'Instant API',
+          support_phone: '+91 9999999999',
+          support_whatsapp: '+91 9999999999',
+          support_email: 'support@example.com',
+          has_login_popup: true,
+          login_popup_enabled: true,
+          updated_at: new Date('2026-12-03T08:00:00Z'),
+        }],
+      };
+    },
+  };
+
+  const { getWebsiteSettings } = createFrontLandingPage({ db: mockDb, sendJson: () => {} });
+  const s1 = await getWebsiteSettings();
+  const s2 = await getWebsiteSettings();
+
+  assert.equal(queries, 1, 'Public website settings must be served from cache on second call');
+  assert.equal(s1.websiteName, 'Fast Exchange');
+  assert.equal(s2.websiteName, 'Fast Exchange');
+  assert.equal(executedSql.includes('SELECT *'), false, 'Public settings query must not select *');
+  assert.equal('wallet_mode' in s1, false);
+  assert.equal('dispute_lien_multiplier' in s1, false);
+});
+
+test('Admin Dashboard uses <= 6 consolidated parallel queries while preserving exact metrics', async () => {
+  let queryCount = 0;
+  const mockDb = {
+    async query(sql) {
+      queryCount++;
+      const s = String(sql);
+      if (/pending_recharge_count/i.test(s)) {
+        return {
+          rowCount: 1,
+          rows: [{
+            pending_recharge_count: 2,
+            pending_recharge_amount_minor: '50000',
+            total_txns: 10,
+            total_volume_minor: '100000',
+            success_txns: 8,
+            success_volume_minor: '80000',
+            pending_txns: 2,
+            pending_volume_minor: '20000',
+            failed_txns: 0,
+            failed_volume_minor: '0',
+            purchase_cost_minor: '76800',
+            purchase_margin_minor: '3200',
+            active_buyers: 4,
+          }],
+        };
+      }
+      if (/all_pending_count/i.test(s)) {
+        return {
+          rowCount: 1,
+          rows: [{
+            all_pending_count: 1,
+            all_pending_amount_minor: '10000',
+            total_requests: 3,
+            total_volume_minor: '30000',
+            processed_count: 2,
+            processed_volume_minor: '20000',
+            pending_count: 1,
+            pending_volume_minor: '10000',
+            rejected_count: 0,
+            rejected_volume_minor: '0',
+          }],
+        };
+      }
+      if (/fund_count/i.test(s)) {
+        return {
+          rowCount: 1,
+          rows: [{
+            fund_count: 1,
+            fund_amount_minor: '25000',
+            kyc_count: 3,
+            bank_count: 2,
+            seller_api_count: 1,
+            seller_api_pending_count: 1,
+            seller_api_in_progress_count: 0,
+          }],
+        };
+      }
+      return { rowCount: 0, rows: [] };
+    },
+  };
+
+  const { sendAdminDashboardPage } = createAdminDashboardPage({
+    db: mockDb,
+    formatMinorUnits: (v) => (Number(v) / 100).toFixed(2),
+    sendJson: () => {},
+    httpError: (m) => new Error(m),
+  });
+
+  let html = '';
+  await sendAdminDashboardPage({ role: 'admin', username: 'admin' }, {
+    writeHead() {},
+    end(body) { html = String(body || ''); },
+  });
+
+  assert.equal(queryCount, 6, 'Admin dashboard must execute only 6 consolidated queries instead of 11');
+  assert.match(html, /800\.00/);
+  assert.match(html, /500\.00/);
 });
 
 test('Buyer API service caches operator_definitions and margin_difference across repeated calls', async () => {
