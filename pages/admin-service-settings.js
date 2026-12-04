@@ -3,7 +3,18 @@
 const nodemailer = require('nodemailer');
 const { escapeHtml } = require('../lib/page-utils');
 const { addPanelChrome } = require('../lib/panel-chrome');
-const { fetchOperatorLookup, fetchEzytmRoffer } = require('../lib/plan-api-service');
+const {
+  fetchOperatorLookup,
+  fetchEzytmRoffer,
+  clearPlanApiConfigCache,
+  DEFAULT_EZYTM_API_URL,
+  DEFAULT_EZYTM_ROFFER_URL,
+  DEFAULT_EZYTM_API_USER_ID,
+  DEFAULT_EZYTM_API_PASSWORD,
+  DEFAULT_ERS_API_URL,
+  DEFAULT_ERS_API_USER_ID,
+  DEFAULT_ERS_TOKEN,
+} = require('../lib/plan-api-service');
 const { clearPolicyCache } = require('../lib/wallet-helper');
 const { checkAndDeactivateInactiveUsers } = require('../lib/user-inactivity-service');
 const baileysWhatsappService = require('../lib/baileys-whatsapp-service');
@@ -1519,7 +1530,7 @@ module.exports = function createAdminServiceSettingsPage({
                   <div class="d-flex align-items-center justify-content-between p-2 mb-3 bg-light rounded border flex-wrap" style="gap: 8px;">
                     <div class="d-flex align-items-center flex-wrap" style="gap: 8px;">
                       <span class="small font-weight-bold text-dark mr-2"><i class="fa fa-tags text-primary"></i> Active Provider:</span>
-                      <span class="badge badge-success px-3 py-2 font-weight-bold" style="font-size: 0.95rem;">
+                      <span id="activePlanApiBadge" class="badge badge-success px-3 py-2 font-weight-bold" style="font-size: 0.95rem;">
                         <i class="fa fa-bolt mr-1"></i> Plan API (EZYTM)
                       </span>
                       <span class="badge badge-info px-2 py-2">
@@ -1534,20 +1545,91 @@ module.exports = function createAdminServiceSettingsPage({
                     </div>
                   </div>
 
+                  <!-- Available PLAN APIs List -->
+                  <div class="card border mb-3 shadow-sm">
+                    <div class="card-header bg-white py-2 px-3 d-flex justify-content-between align-items-center">
+                      <h6 class="font-weight-bold text-dark mb-0">
+                        <i class="fa fa-list-ul text-primary mr-1"></i> Available PLAN API List
+                      </h6>
+                      <span class="badge badge-light border text-muted">2 Providers Configured</span>
+                    </div>
+                    <div class="card-body p-0">
+                      <div class="table-responsive">
+                        <table class="table table-bordered table-sm table-hover mb-0" id="availablePlanApiTable">
+                          <thead class="bg-light">
+                            <tr>
+                              <th class="text-center" style="width: 40px;">#</th>
+                              <th style="width: 165px;">Plan API Name</th>
+                              <th>API Document / Endpoint</th>
+                              <th style="width: 190px;">Configured Credentials</th>
+                              <th class="text-center" style="width: 110px;">Status</th>
+                              <th class="text-center" style="width: 130px;">Action</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <tr>
+                              <td class="text-center font-weight-bold text-muted align-middle">1</td>
+                              <td class="align-middle">
+                                <strong class="text-dark d-block">Plan API (EZYTM)</strong>
+                                <small class="text-muted">Circle + R-Offer</small>
+                              </td>
+                              <td class="align-middle">
+                                <code class="small text-dark font-monospace d-block" style="word-break: break-all;">https://planapi.in/api/Mobile/OperatorFetchNew?ApiUserID=[ApiUserID]&amp;ApiPassword=[ApiPassword]&amp;Mobileno=[Mobileno]</code>
+                              </td>
+                              <td class="align-middle small font-monospace" id="providerListCredsEzytm">
+                                ApiUserID: <strong>5100</strong>
+                              </td>
+                              <td class="text-center align-middle">
+                                <span id="providerListBadgeEzytm" class="badge badge-success px-2 py-1">Active</span>
+                              </td>
+                              <td class="text-center align-middle">
+                                <button type="button" class="btn btn-xs btn-outline-primary font-weight-bold btn-select-plan-provider" data-select-plan-provider="ezytm">
+                                  <i class="fa fa-cog mr-1"></i> Select
+                                </button>
+                              </td>
+                            </tr>
+                            <tr>
+                              <td class="text-center font-weight-bold text-muted align-middle">2</td>
+                              <td class="align-middle">
+                                <strong class="text-dark d-block">ERS</strong>
+                                <small class="text-muted">OperatorFetchNew</small>
+                              </td>
+                              <td class="align-middle">
+                                <code class="small text-dark font-monospace d-block" style="word-break: break-all;">https://services.easyrechargesolution.com/api/Mobile/OperatorFetchNew?ApiUserID=8840457632&amp;token=undefined&amp;Mobileno=XXXXXXXXXXX</code>
+                              </td>
+                              <td class="align-middle small font-monospace" id="providerListCredsErs">
+                                ApiUserID: <strong>8840457632</strong><br>token: <strong>undefined</strong>
+                              </td>
+                              <td class="text-center align-middle">
+                                <span id="providerListBadgeErs" class="badge badge-secondary px-2 py-1">Standby</span>
+                              </td>
+                              <td class="text-center align-middle">
+                                <button type="button" class="btn btn-xs btn-outline-primary font-weight-bold btn-select-plan-provider" data-select-plan-provider="ers">
+                                  <i class="fa fa-cog mr-1"></i> Select
+                                </button>
+                              </td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+
                   <!-- Specification Callout -->
                   <div class="alert alert-info py-2 px-3 mb-3 border">
                     <div class="d-flex align-items-start">
                       <i class="fa fa-info-circle text-primary fa-lg mr-2 mt-1"></i>
                       <div class="w-100">
-                        <strong>Plan API (EZYTM) Integration &amp; Backend Endpoint Specifications:</strong>
+                        <strong>Plan API Integration &amp; Backend Endpoint Specifications:</strong>
                         <div class="mt-2 font-monospace small bg-white p-2 rounded border text-dark">
-                          <div><strong>1. Check Circle:</strong> <code>https://planapi.in/api/Mobile/OperatorFetchNew?ApiUserID=[ApiUserID]&amp;ApiPassword=[ApiPassword]&amp;Mobileno=[Mobileno]</code></div>
-                          <div class="mt-1"><strong>2. Check R-Offer:</strong> <code>https://planapi.in/api/Mobile/RofferCheck?apimember_id=[apimember_id]&amp;api_password=[api_password]&amp;operator_code=[OpCode]&amp;mobile_no=[mobile_no]</code></div>
+                          <div><strong>1. EZYTM Check Circle:</strong> <code>https://planapi.in/api/Mobile/OperatorFetchNew?ApiUserID=[ApiUserID]&amp;ApiPassword=[ApiPassword]&amp;Mobileno=[Mobileno]</code></div>
+                          <div class="mt-1"><strong>2. EZYTM Check R-Offer:</strong> <code>https://planapi.in/api/Mobile/RofferCheck?apimember_id=[apimember_id]&amp;api_password=[api_password]&amp;operator_code=[OpCode]&amp;mobile_no=[mobile_no]</code></div>
+                          <div class="mt-1"><strong>3. ERS Operator &amp; Circle:</strong> <code>https://services.easyrechargesolution.com/api/Mobile/OperatorFetchNew?ApiUserID=8840457632&amp;token=undefined&amp;Mobileno=XXXXXXXXXXX</code></div>
                         </div>
 
                         <div class="mt-2 text-dark small">
                           <i class="fa fa-arrow-circle-right text-success mr-1"></i>
-                          <strong>Configuration Note:</strong> Check Circle aur Check R-Offer dono ke URLs backend se automatically configured hain. Yahan form me sirf <strong>Choose Provider</strong> aur apna <strong>User ID &amp; Password</strong> submit karna hai.
+                          <strong>Configuration Note:</strong> EZYTM aur ERS dono ke URLs backend se automatically configured hain. Oopar list ya niche dropdown se apna <strong>Provider (EZYTM ya ERS)</strong> aur credentials save karein. Recharge Report me Operator ke niche Plan API ka response bhi dikhega.
                         </div>
                       </div>
                     </div>
@@ -1566,12 +1648,13 @@ module.exports = function createAdminServiceSettingsPage({
                         </label>
                         <select id="planApiProvider" class="form-control font-weight-bold" required>
                           <option value="ezytm" selected>Plan API (EZYTM)</option>
+                          <option value="ers">ERS</option>
                         </select>
-                        <small class="form-text text-muted">Select active Plan API provider for Circle and R-Offer lookups</small>
+                        <small class="form-text text-muted">Select active Plan API provider (Plan API (EZYTM) or ERS) for live Operator &amp; Circle lookup</small>
                       </div>
                     </div>
 
-                    <div class="row">
+                    <div class="row" id="ezytmCredentialsWrap">
                       <div class="col-md-6 form-group">
                         <label for="ezytmApiUserId" class="font-weight-bold small text-dark">
                           User ID / Member ID <span class="text-danger">*</span>
@@ -1593,6 +1676,24 @@ module.exports = function createAdminServiceSettingsPage({
                           </div>
                         </div>
                         <small class="form-text text-muted">Your registered security password credentials (api_password / ApiPassword)</small>
+                      </div>
+                    </div>
+
+                    <div class="row" id="ersCredentialsWrap" style="display: none;">
+                      <div class="col-md-6 form-group">
+                        <label for="ersApiUserId" class="font-weight-bold small text-dark">
+                          ERS ApiUserID <span class="text-danger">*</span>
+                        </label>
+                        <input type="text" id="ersApiUserId" class="form-control font-monospace font-weight-bold" placeholder="e.g. 8840457632" value="8840457632">
+                        <small class="form-text text-muted">ERS registered ApiUserID parameter (default: 8840457632)</small>
+                      </div>
+
+                      <div class="col-md-6 form-group">
+                        <label for="ersToken" class="font-weight-bold small text-dark">
+                          ERS Token <span class="text-danger">*</span>
+                        </label>
+                        <input type="text" id="ersToken" class="form-control font-monospace font-weight-bold" placeholder="e.g. undefined" value="undefined">
+                        <small class="form-text text-muted">ERS token query parameter (default: undefined)</small>
                       </div>
                     </div>
 
@@ -2436,6 +2537,72 @@ module.exports = function createAdminServiceSettingsPage({
       });
     }
 
+    function syncPlanApiProviderUi(selectedProvider) {
+      const provider = String(selectedProvider || 'ezytm').toLowerCase() === 'ers' ? 'ers' : 'ezytm';
+      const providerSel = document.getElementById('planApiProvider');
+      if (providerSel && providerSel.value !== provider) {
+        providerSel.value = provider;
+      }
+
+      const ezytmWrap = document.getElementById('ezytmCredentialsWrap');
+      const ersWrap = document.getElementById('ersCredentialsWrap');
+      const ezytmUserEl = document.getElementById('ezytmApiUserId');
+      const ezytmPassEl = document.getElementById('ezytmApiPassword');
+      const ersUserEl = document.getElementById('ersApiUserId');
+      const ersTokenEl = document.getElementById('ersToken');
+
+      if (ezytmWrap) ezytmWrap.style.display = provider === 'ezytm' ? 'flex' : 'none';
+      if (ersWrap) ersWrap.style.display = provider === 'ers' ? 'flex' : 'none';
+      if (ezytmUserEl) ezytmUserEl.required = (provider === 'ezytm');
+      if (ezytmPassEl) ezytmPassEl.required = (provider === 'ezytm');
+      if (ersUserEl) ersUserEl.required = (provider === 'ers');
+      if (ersTokenEl) ersTokenEl.required = false;
+
+      const activeBadge = document.getElementById('activePlanApiBadge');
+      if (activeBadge) {
+        activeBadge.innerHTML = provider === 'ers'
+          ? '<i class="fa fa-bolt mr-1"></i> ERS'
+          : '<i class="fa fa-bolt mr-1"></i> Plan API (EZYTM)';
+      }
+
+      const bEzytm = document.getElementById('providerListBadgeEzytm');
+      const bErs = document.getElementById('providerListBadgeErs');
+      if (bEzytm) {
+        bEzytm.textContent = provider === 'ezytm' ? 'Active' : 'Standby';
+        bEzytm.className = 'badge px-2 py-1 ' + (provider === 'ezytm' ? 'badge-success' : 'badge-secondary');
+      }
+      if (bErs) {
+        bErs.textContent = provider === 'ers' ? 'Active' : 'Standby';
+        bErs.className = 'badge px-2 py-1 ' + (provider === 'ers' ? 'badge-success' : 'badge-secondary');
+      }
+
+      const cEzytm = document.getElementById('providerListCredsEzytm');
+      if (cEzytm && ezytmUserEl) {
+        cEzytm.innerHTML = 'ApiUserID: <strong>' + escapeHtml(ezytmUserEl.value.trim() || '5100') + '</strong>';
+      }
+      const cErs = document.getElementById('providerListCredsErs');
+      if (cErs && ersUserEl && ersTokenEl) {
+        cErs.innerHTML = 'ApiUserID: <strong>' + escapeHtml(ersUserEl.value.trim() || '8840457632') + '</strong><br>token: <strong>' + escapeHtml(ersTokenEl.value.trim() || 'undefined') + '</strong>';
+      }
+    }
+
+    const planApiProviderSelect = document.getElementById('planApiProvider');
+    if (planApiProviderSelect) {
+      planApiProviderSelect.addEventListener('change', () => {
+        syncPlanApiProviderUi(planApiProviderSelect.value);
+      });
+    }
+    document.querySelectorAll('[data-select-plan-provider]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const prov = btn.getAttribute('data-select-plan-provider') || 'ezytm';
+        syncPlanApiProviderUi(prov);
+        const formEl = document.getElementById('planApiForm');
+        if (formEl && typeof formEl.scrollIntoView === 'function') {
+          formEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      });
+    });
+
     const planApiSwitch = document.getElementById('planApiEnabled');
     const planApiLabel = document.getElementById('planApiEnabledLabel');
     planApiSwitch.addEventListener('change', () => {
@@ -2679,15 +2846,24 @@ module.exports = function createAdminServiceSettingsPage({
           planApiLabel.textContent = planApiSwitch.checked ? 'PLAN API Enabled' : 'PLAN API Disabled';
           planApiLabel.style.color = planApiSwitch.checked ? '#16a34a' : '#64748b';
 
+          const activeProv = String(p.provider || '').toLowerCase() === 'ers' ? 'ers' : 'ezytm';
           if (document.getElementById('planApiProvider')) {
-            document.getElementById('planApiProvider').value = p.provider || 'ezytm';
+            document.getElementById('planApiProvider').value = activeProv;
           }
           if (document.getElementById('ezytmApiUserId')) {
-            document.getElementById('ezytmApiUserId').value = p.apiUserId || '5100';
+            document.getElementById('ezytmApiUserId').value = p.ezytmApiUserId || (activeProv === 'ezytm' ? p.apiUserId : '') || '5100';
           }
           if (document.getElementById('ezytmApiPassword')) {
-            document.getElementById('ezytmApiPassword').value = p.apiPassword || 'amart@74';
+            document.getElementById('ezytmApiPassword').value = p.ezytmApiPassword || (activeProv === 'ezytm' ? p.apiPassword : '') || 'amart@74';
           }
+          if (document.getElementById('ersApiUserId')) {
+            document.getElementById('ersApiUserId').value = p.ersApiUserId || (activeProv === 'ers' ? p.apiUserId : '') || '8840457632';
+          }
+          if (document.getElementById('ersToken')) {
+            const tok = p.ersToken !== undefined ? p.ersToken : (activeProv === 'ers' && p.token !== undefined ? p.token : 'undefined');
+            document.getElementById('ersToken').value = tok === '' ? 'undefined' : tok;
+          }
+          syncPlanApiProviderUi(activeProv);
         }
 
         // Populate Margin Difference
@@ -3497,14 +3673,25 @@ module.exports = function createAdminServiceSettingsPage({
         planApiSaveBtn.innerHTML = '<i class="fa fa-spinner fa-spin mr-1"></i> Saving...';
         planApiSaveStatus.textContent = '';
 
+        const selectedProvider = (document.getElementById('planApiProvider') ? document.getElementById('planApiProvider').value : 'ezytm') === 'ers' ? 'ers' : 'ezytm';
+        const ezytmApiUserId = document.getElementById('ezytmApiUserId') ? document.getElementById('ezytmApiUserId').value.trim() : '5100';
+        const ezytmApiPassword = document.getElementById('ezytmApiPassword') ? document.getElementById('ezytmApiPassword').value.trim() : 'amart@74';
+        const ersApiUserId = document.getElementById('ersApiUserId') ? document.getElementById('ersApiUserId').value.trim() : '8840457632';
+        const ersToken = document.getElementById('ersToken') ? (document.getElementById('ersToken').value.trim() || 'undefined') : 'undefined';
+
         const payload = {
           isEnabled: planApiSwitch ? planApiSwitch.checked : true,
-          provider: document.getElementById('planApiProvider') ? document.getElementById('planApiProvider').value : 'ezytm',
-          brandName: 'Plan API (EZYTM)',
-          activeBrand: 'Plan API (EZYTM)',
+          provider: selectedProvider,
+          brandName: selectedProvider === 'ers' ? 'ERS' : 'Plan API (EZYTM)',
+          activeBrand: selectedProvider === 'ers' ? 'ERS' : 'Plan API (EZYTM)',
           requestType: 'GET',
-          apiUserId: document.getElementById('ezytmApiUserId') ? document.getElementById('ezytmApiUserId').value.trim() : '5100',
-          apiPassword: document.getElementById('ezytmApiPassword') ? document.getElementById('ezytmApiPassword').value.trim() : 'amart@74',
+          apiUserId: selectedProvider === 'ers' ? ersApiUserId : ezytmApiUserId,
+          apiPassword: ezytmApiPassword,
+          token: ersToken,
+          ezytmApiUserId,
+          ezytmApiPassword,
+          ersApiUserId,
+          ersToken,
         };
 
         try {
@@ -3516,6 +3703,7 @@ module.exports = function createAdminServiceSettingsPage({
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Failed to save Plan API settings.');
+          syncPlanApiProviderUi(selectedProvider);
           planApiSaveStatus.textContent = '✓ Saved successfully!';
           planApiSaveStatus.className = 'text-success font-weight-bold ml-2';
           setTimeout(() => planApiSaveStatus.textContent = '', 3000);
@@ -3589,12 +3777,21 @@ module.exports = function createAdminServiceSettingsPage({
         if (testPlanApiAlert) testPlanApiAlert.style.display = 'none';
         if (planApiResultContainer) planApiResultContainer.style.display = 'none';
 
+        const selectedProvider = (document.getElementById('planApiProvider') ? document.getElementById('planApiProvider').value : 'ezytm') === 'ers' ? 'ers' : 'ezytm';
+        const ezytmApiUserId = document.getElementById('ezytmApiUserId') ? document.getElementById('ezytmApiUserId').value.trim() : '5100';
+        const ezytmApiPassword = document.getElementById('ezytmApiPassword') ? document.getElementById('ezytmApiPassword').value.trim() : 'amart@74';
+        const ersApiUserId = document.getElementById('ersApiUserId') ? document.getElementById('ersApiUserId').value.trim() : '8840457632';
+        const ersToken = document.getElementById('ersToken') ? (document.getElementById('ersToken').value.trim() || 'undefined') : 'undefined';
+
         const payload = {
           mobile,
-          brand: 'Plan API (EZYTM)',
-          provider: 'ezytm',
-          apiUserId: document.getElementById('ezytmApiUserId') ? document.getElementById('ezytmApiUserId').value.trim() : '5100',
-          apiPassword: document.getElementById('ezytmApiPassword') ? document.getElementById('ezytmApiPassword').value.trim() : 'amart@74',
+          brand: selectedProvider === 'ers' ? 'ERS' : 'Plan API (EZYTM)',
+          provider: selectedProvider,
+          apiUserId: selectedProvider === 'ers' ? ersApiUserId : ezytmApiUserId,
+          apiPassword: ezytmApiPassword,
+          token: ersToken,
+          ersApiUserId,
+          ersToken,
         };
 
         try {
@@ -3612,7 +3809,8 @@ module.exports = function createAdminServiceSettingsPage({
           if (document.getElementById('resCircleName')) document.getElementById('resCircleName').textContent = data.circle || 'All Circle';
           if (document.getElementById('planApiLatency')) document.getElementById('planApiLatency').textContent = (data.latencyMs || 0) + ' ms';
           const brandBadge = document.getElementById('resBrandBadge');
-          if (brandBadge) brandBadge.textContent = 'Brand: Plan API (EZYTM)';
+          const respBrand = data.brand || (selectedProvider === 'ers' ? 'ERS' : 'Plan API (EZYTM)');
+          if (brandBadge) brandBadge.textContent = 'Brand: ' + respBrand;
 
           let matchHtml = '';
           if (data.matchedOperator) {
@@ -3626,7 +3824,7 @@ module.exports = function createAdminServiceSettingsPage({
           if (planApiResultContainer) planApiResultContainer.style.display = 'block';
           if (testPlanApiAlert) {
             testPlanApiAlert.className = 'alert alert-success mt-3';
-            testPlanApiAlert.innerHTML = '<strong>✓ Live Operator &amp; Circle Details Fetched Successfully!</strong> Brand: Plan API (EZYTM) | Mobile: ' + escapeHtml(data.mobile);
+            testPlanApiAlert.innerHTML = '<strong>✓ Live Operator &amp; Circle Details Fetched Successfully!</strong> Brand: ' + escapeHtml(respBrand) + ' | Mobile: ' + escapeHtml(data.mobile);
             testPlanApiAlert.style.display = 'block';
           }
         } catch (err) {
@@ -4388,28 +4586,43 @@ module.exports = function createAdminServiceSettingsPage({
         provider: 'ezytm',
         brandName: 'Plan API (EZYTM)',
         activeBrand: 'Plan API (EZYTM)',
-        apiUserId: '5100',
-        apiPassword: 'amart@74',
-        circleUrl: 'https://planapi.in/api/Mobile/OperatorFetchNew',
-        rofferUrl: 'https://planapi.in/api/Mobile/RofferCheck',
-        apiUrl: 'https://planapi.in/api/Mobile/OperatorFetchNew',
+        apiUserId: DEFAULT_EZYTM_API_USER_ID,
+        apiPassword: DEFAULT_EZYTM_API_PASSWORD,
+        ezytmApiUserId: DEFAULT_EZYTM_API_USER_ID,
+        ezytmApiPassword: DEFAULT_EZYTM_API_PASSWORD,
+        ersApiUserId: DEFAULT_ERS_API_USER_ID,
+        ersToken: DEFAULT_ERS_TOKEN,
+        ersApiUrl: DEFAULT_ERS_API_URL,
+        circleUrl: DEFAULT_EZYTM_API_URL,
+        rofferUrl: DEFAULT_EZYTM_ROFFER_URL,
+        apiUrl: DEFAULT_EZYTM_API_URL,
         requestType: 'GET',
       };
     } else {
-      result.plan_api.provider = result.plan_api.provider || 'ezytm';
-      result.plan_api.brandName = 'Plan API (EZYTM)';
-      result.plan_api.activeBrand = 'Plan API (EZYTM)';
-      result.plan_api.requestType = 'GET';
-      result.plan_api.circleUrl = 'https://planapi.in/api/Mobile/OperatorFetchNew';
-      result.plan_api.rofferUrl = 'https://planapi.in/api/Mobile/RofferCheck';
-      if (!result.plan_api.apiUserId || result.plan_api.apiUserId === '9335819686') {
-        result.plan_api.apiUserId = '5100';
-      }
-      if (!result.plan_api.apiPassword) {
-        result.plan_api.apiPassword = 'amart@74';
-      }
-      if (!result.plan_api.apiUrl || result.plan_api.apiUrl.includes('easyrechargesolution')) {
-        result.plan_api.apiUrl = 'https://planapi.in/api/Mobile/OperatorFetchNew';
+      const p = result.plan_api;
+      const isErs = String(p.provider || '').toLowerCase() === 'ers' ||
+        String(p.brandName || p.activeBrand || '').toUpperCase() === 'ERS' ||
+        String(p.apiUrl || p.circleUrl || '').toLowerCase().includes('easyrechargesolution.com');
+      p.provider = isErs ? 'ers' : 'ezytm';
+      p.brandName = isErs ? 'ERS' : 'Plan API (EZYTM)';
+      p.activeBrand = p.brandName;
+      p.requestType = 'GET';
+      p.ezytmApiUserId = p.ezytmApiUserId || (!isErs ? p.apiUserId : '') || DEFAULT_EZYTM_API_USER_ID;
+      p.ezytmApiPassword = p.ezytmApiPassword || (!isErs ? p.apiPassword : '') || DEFAULT_EZYTM_API_PASSWORD;
+      p.ersApiUserId = p.ersApiUserId || (isErs ? p.apiUserId : '') || DEFAULT_ERS_API_USER_ID;
+      p.ersToken = p.ersToken !== undefined ? p.ersToken : (isErs && p.token !== undefined ? p.token : DEFAULT_ERS_TOKEN);
+      p.ersApiUrl = p.ersApiUrl || DEFAULT_ERS_API_URL;
+      p.rofferUrl = DEFAULT_EZYTM_ROFFER_URL;
+      if (isErs) {
+        p.apiUserId = p.ersApiUserId;
+        p.token = p.ersToken;
+        p.circleUrl = p.ersApiUrl;
+        p.apiUrl = p.ersApiUrl;
+      } else {
+        p.apiUserId = p.ezytmApiUserId;
+        p.apiPassword = p.ezytmApiPassword;
+        p.circleUrl = DEFAULT_EZYTM_API_URL;
+        p.apiUrl = DEFAULT_EZYTM_API_URL;
       }
     }
     sendJson(response, 200, result);
@@ -5086,18 +5299,30 @@ module.exports = function createAdminServiceSettingsPage({
    */
   async function handleSavePlanApiSettings(request, response, input) {
     const isEnabled = input.isEnabled !== false;
-    const provider = String(input.provider || 'ezytm').trim();
-    const brandName = 'Plan API (EZYTM)';
-    const activeBrand = 'Plan API (EZYTM)';
+    const providerRaw = String(input.provider || 'ezytm').trim().toLowerCase();
+    const isErs = providerRaw === 'ers' || String(input.brandName || input.activeBrand || '').trim().toUpperCase() === 'ERS';
+    const provider = isErs ? 'ers' : 'ezytm';
+    const brandName = isErs ? 'ERS' : 'Plan API (EZYTM)';
+    const activeBrand = brandName;
     const requestType = 'GET';
-    const circleUrl = 'https://planapi.in/api/Mobile/OperatorFetchNew';
-    const rofferUrl = 'https://planapi.in/api/Mobile/RofferCheck';
-    const apiUserId = String(input.apiUserId || input.ezytmApiUserId || '5100').trim();
-    const apiPassword = String(input.apiPassword || input.ezytmApiPassword || 'amart@74').trim();
 
-    if (isEnabled && (!apiUserId || !apiPassword)) {
+    const ezytmApiUserId = String(input.ezytmApiUserId || (!isErs ? input.apiUserId : '') || DEFAULT_EZYTM_API_USER_ID).trim();
+    const ezytmApiPassword = String(input.ezytmApiPassword || (!isErs ? input.apiPassword : '') || DEFAULT_EZYTM_API_PASSWORD).trim();
+    const ersApiUserId = String(input.ersApiUserId || (isErs ? input.apiUserId : '') || DEFAULT_ERS_API_USER_ID).trim();
+    const ersTokenRaw = input.ersToken !== undefined ? input.ersToken : (isErs && input.token !== undefined ? input.token : DEFAULT_ERS_TOKEN);
+    const ersToken = String(ersTokenRaw === '' ? DEFAULT_ERS_TOKEN : ersTokenRaw).trim();
+
+    if (isEnabled && !isErs && (!ezytmApiUserId || !ezytmApiPassword)) {
       throw httpError('Plan API (EZYTM) credentials (User ID and Password) are required.', 400);
     }
+    if (isEnabled && isErs && !ersApiUserId) {
+      throw httpError('ERS Plan API credentials (ApiUserID) are required.', 400);
+    }
+
+    const circleUrl = isErs ? DEFAULT_ERS_API_URL : DEFAULT_EZYTM_API_URL;
+    const rofferUrl = DEFAULT_EZYTM_ROFFER_URL;
+    const apiUserId = isErs ? ersApiUserId : ezytmApiUserId;
+    const apiPassword = ezytmApiPassword;
 
     const config = {
       isEnabled,
@@ -5110,6 +5335,16 @@ module.exports = function createAdminServiceSettingsPage({
       rofferUrl,
       apiUserId,
       apiPassword,
+      token: ersToken,
+      ezytmApiUserId,
+      ezytmApiPassword,
+      ersApiUserId,
+      ersToken,
+      ersApiUrl: DEFAULT_ERS_API_URL,
+      providers: {
+        ezytm: { apiUserId: ezytmApiUserId, apiPassword: ezytmApiPassword, apiUrl: DEFAULT_EZYTM_API_URL },
+        ers: { apiUserId: ersApiUserId, token: ersToken, apiUrl: DEFAULT_ERS_API_URL },
+      },
     };
 
     const ciphertext = encryptServiceConfig(config);
@@ -5121,12 +5356,13 @@ module.exports = function createAdminServiceSettingsPage({
        SET is_enabled = EXCLUDED.is_enabled, config_ciphertext = EXCLUDED.config_ciphertext, updated_at = now()`,
       [isEnabled, ciphertext],
     );
+    clearPlanApiConfigCache(db);
 
     sendJson(response, 200, { ok: true, message: 'PLAN API settings saved successfully.', planApi: config });
   }
 
   /**
-   * POST /api/admin/settings/services/plan-api/test - Test live operator lookup with Plan API (EZYTM)
+   * POST /api/admin/settings/services/plan-api/test - Test live operator lookup with active Plan API (EZYTM or ERS)
    */
   async function handleTestPlanApi(request, response, input) {
     const mobile = String(input.mobile || '').trim().replace(/\D/g, '');
@@ -5134,19 +5370,28 @@ module.exports = function createAdminServiceSettingsPage({
       throw httpError('Valid 10-digit mobile number is required for Operator Look.', 400);
     }
 
-    const apiUserId = String(input.apiUserId || input.ezytmApiUserId || '5100').trim();
-    const apiPassword = String(input.apiPassword || input.ezytmApiPassword || 'amart@74').trim();
-    const apiUrl = 'https://planapi.in/api/Mobile/OperatorFetchNew';
+    const providerRaw = String(input.provider || 'ezytm').trim().toLowerCase();
+    const isErs = providerRaw === 'ers' || String(input.brand || '').trim().toUpperCase() === 'ERS';
 
-    const overrideConfig = {
-      provider: 'ezytm',
-      brandName: 'Plan API (EZYTM)',
-      activeBrand: 'Plan API (EZYTM)',
-      requestType: 'GET',
-      apiUserId,
-      apiPassword,
-      apiUrl,
-    };
+    const overrideConfig = isErs
+      ? {
+          provider: 'ers',
+          brandName: 'ERS',
+          activeBrand: 'ERS',
+          requestType: 'GET',
+          apiUserId: String(input.ersApiUserId || input.apiUserId || DEFAULT_ERS_API_USER_ID).trim(),
+          token: String((input.ersToken ?? input.token ?? DEFAULT_ERS_TOKEN) || DEFAULT_ERS_TOKEN).trim(),
+          apiUrl: DEFAULT_ERS_API_URL,
+        }
+      : {
+          provider: 'ezytm',
+          brandName: 'Plan API (EZYTM)',
+          activeBrand: 'Plan API (EZYTM)',
+          requestType: 'GET',
+          apiUserId: String(input.apiUserId || input.ezytmApiUserId || DEFAULT_EZYTM_API_USER_ID).trim(),
+          apiPassword: String(input.apiPassword || input.ezytmApiPassword || DEFAULT_EZYTM_API_PASSWORD).trim(),
+          apiUrl: DEFAULT_EZYTM_API_URL,
+        };
 
     try {
       const result = await fetchOperatorLookup({
@@ -5158,7 +5403,7 @@ module.exports = function createAdminServiceSettingsPage({
 
       sendJson(response, 200, {
         ok: result.ok,
-        brand: 'Plan API (EZYTM)',
+        brand: isErs ? 'ERS' : 'Plan API (EZYTM)',
         mobile: result.mobile,
         operator: result.operator,
         circle: result.circle,

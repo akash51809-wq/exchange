@@ -126,6 +126,33 @@ module.exports = function createAdminRechargeReportPage({
         ? `@${row.seller_username}`
         : (lastAttempt && lastAttempt.seller_api_name ? lastAttempt.seller_api_name : 'n/a');
 
+      const operatorLookup = payload.operatorLookup && typeof payload.operatorLookup === 'object' ? payload.operatorLookup : null;
+      let operatorLookupHtml = '';
+      if (operatorLookup) {
+        const rawBrand = String(operatorLookup.brand || 'Plan API').trim();
+        const shortBrand = /ers/i.test(rawBrand) ? 'ERS' : (/ezytm/i.test(rawBrand) ? 'EZYTM' : rawBrand);
+        const detOp = String(operatorLookup.rawOperator || operatorLookup.operator || '').trim();
+        const detCircle = String(operatorLookup.rawCircle || operatorLookup.circle || '').trim();
+        const detMsg = String(operatorLookup.message || '').trim();
+        const detRaw = String(operatorLookup.rawResponse || '').trim();
+        const isLookupOk = operatorLookup.ok !== false && Boolean(detOp && detOp.toLowerCase() !== 'unknown');
+        const summaryText = isLookupOk
+          ? `${shortBrand}: ${detOp}${detCircle && detCircle !== 'All' ? ` / ${detCircle}` : ''}`
+          : `${shortBrand}: ${detMsg || operatorLookup.status || 'Lookup Failed'}`;
+        const tooltipText = detRaw
+          ? `${rawBrand} Response: ${detRaw}`
+          : `${rawBrand} (${operatorLookup.status || (isLookupOk ? 'SUCCESS' : 'FAILED')}): ${detOp || '-'} / ${detCircle || '-'} ${detMsg ? `- ${detMsg}` : ''}`;
+        const pillStyle = isLookupOk
+          ? 'font-size:9px;max-width:140px;background:#f0f9ff;border:1px solid #bae6fd;color:#0369a1;'
+          : 'font-size:9px;max-width:140px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;';
+        operatorLookupHtml = `<div class="mt-1">
+          <span class="badge d-inline-block text-truncate font-weight-bold px-1 py-0" style="${pillStyle}" title="${escapeHtml(tooltipText)}">
+            ${escapeHtml(summaryText)}
+          </span>
+          ${detRaw ? `<small class="text-muted text-monospace d-block text-truncate" style="font-size:8.5px;max-width:140px;" title="${escapeHtml(detRaw)}">${escapeHtml(detRaw)}</small>` : ''}
+        </div>`;
+      }
+
       return `
         <tr data-order-id="${row.id}">
           <td class="text-center font-weight-bold text-muted">${index + 1}</td>
@@ -168,6 +195,7 @@ module.exports = function createAdminRechargeReportPage({
           <td>
             <span class="font-weight-bold text-dark d-block text-truncate" style="max-width:105px;" title="${escapeHtml(row.operator_name || '')}">${escapeHtml(row.operator_name || row.operator_code || '-')}</span>
             <small class="text-muted d-block text-truncate" style="max-width:105px;">${escapeHtml(row.circle_name || 'All')}</small>
+            ${operatorLookupHtml}
           </td>
           <td>
             <strong class="text-dark font-weight-bold text-monospace" style="letter-spacing:0.2px;font-size:11.5px;">${escapeHtml(mobile)}</strong>

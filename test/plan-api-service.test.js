@@ -7,12 +7,17 @@ const {
   DEFAULT_EZYTM_ROFFER_URL,
   DEFAULT_EZYTM_API_USER_ID,
   DEFAULT_EZYTM_API_PASSWORD,
+  DEFAULT_ERS_API_URL,
+  DEFAULT_ERS_API_USER_ID,
+  DEFAULT_ERS_TOKEN,
   fetchEzytmOperatorLookup,
+  fetchErsOperatorLookup,
   fetchEzytmRoffer,
   fetchOperatorLookup,
   normalizeCircleName,
 } = require('../lib/plan-api-service');
 const createAdminServiceSettingsPage = require('../pages/admin-service-settings');
+const createAdminRechargeReportPage = require('../pages/admin-recharge-report');
 
 test('ezytm plan API - Defaults and Constants', () => {
   assert.equal(DEFAULT_EZYTM_API_URL, 'https://planapi.in/api/Mobile/OperatorFetchNew');
@@ -404,4 +409,213 @@ test('Admin Service Settings - UI rendering reflects PLAN API, Choose Provider, 
   assert.match(renderedHtml, /id="btnTestRoffer"/);
   assert.match(renderedHtml, /id="testRofferOpCode"/);
   assert.match(renderedHtml, /id="testRofferMobile"/);
+
+  // Available PLAN API list with EZYTM & ERS
+  assert.match(renderedHtml, /id="availablePlanApiTable"/);
+  assert.match(renderedHtml, /Available PLAN API List/);
+  assert.match(renderedHtml, /<option value="ers">ERS<\/option>/);
+  assert.match(renderedHtml, /https:\/\/services\.easyrechargesolution\.com\/api\/Mobile\/OperatorFetchNew\?ApiUserID=8840457632&amp;token=undefined&amp;Mobileno=XXXXXXXXXXX/);
+  assert.match(renderedHtml, /id="ersApiUserId"/);
+  assert.match(renderedHtml, /id="ersToken"/);
+});
+
+test('ERS Plan API - Defaults, fetchErsOperatorLookup, and fetchOperatorLookup routing', async (t) => {
+  assert.equal(DEFAULT_ERS_API_URL, 'https://services.easyrechargesolution.com/api/Mobile/OperatorFetchNew');
+  assert.equal(DEFAULT_ERS_API_USER_ID, '8840457632');
+  assert.equal(DEFAULT_ERS_TOKEN, 'undefined');
+
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  let calledUrl = '';
+  globalThis.fetch = async (url) => {
+    calledUrl = String(url);
+    return {
+      text: async () => JSON.stringify({
+        ERROR: '0',
+        STATUS: '1',
+        Mobile: '9748479811',
+        Operator: 'Airtel',
+        OpCode: 'AT',
+        Circle: 'Kolkata',
+        CircleCode: '9',
+        Message: 'Success',
+      }),
+    };
+  };
+
+  const ersRes = await fetchErsOperatorLookup({
+    apiUserId: '8840457632',
+    token: 'undefined',
+    mobile: '9748479811',
+  });
+
+  const parsed = new URL(calledUrl);
+  assert.equal(parsed.origin + parsed.pathname, 'https://services.easyrechargesolution.com/api/Mobile/OperatorFetchNew');
+  assert.equal(parsed.searchParams.get('ApiUserID'), '8840457632');
+  assert.equal(parsed.searchParams.get('token'), 'undefined');
+  assert.equal(parsed.searchParams.get('Mobileno'), '9748479811');
+  assert.equal(ersRes.ok, true);
+  assert.equal(ersRes.operator, 'Airtel');
+  assert.equal(ersRes.circle, 'Kolkata');
+
+  const mockDb = {
+    query: async (sql) => {
+      if (sql.includes("service_key = 'plan_api'")) {
+        return {
+          rowCount: 1,
+          rows: [{
+            is_enabled: true,
+            config_ciphertext: Buffer.from(JSON.stringify({
+              provider: 'ers',
+              brandName: 'ERS',
+              ersApiUserId: '8840457632',
+              ersToken: 'undefined',
+              apiUrl: 'https://services.easyrechargesolution.com/api/Mobile/OperatorFetchNew',
+            })),
+          }],
+        };
+      }
+      if (sql.includes('FROM operator_definitions')) {
+        return {
+          rowCount: 1,
+          rows: [{ id: 'op-at', operator_name: 'Airtel', operator_code: 'AT', service_type: 'Mobile Recharge', status: 'active' }],
+        };
+      }
+      return { rowCount: 0, rows: [] };
+    },
+  };
+
+  const lookup = await fetchOperatorLookup({
+    db: mockDb,
+    decryptServiceConfig: (b) => JSON.parse(b.toString()),
+    mobile: '9748479811',
+  });
+
+  assert.equal(lookup.ok, true);
+  assert.equal(lookup.brand, 'ERS');
+  assert.equal(lookup.operator, 'Airtel');
+  assert.equal(lookup.circle, 'Kolkata');
+  assert.match(lookup.rawResponse, /Airtel/);
+});
+
+test('Admin Service Settings - Save and Test ERS Plan API provider', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  globalThis.fetch = async () => ({
+    text: async () => JSON.stringify({
+      ERROR: '0',
+      STATUS: '1',
+      Mobile: '9748479811',
+      Operator: 'Airtel',
+      OpCode: 'AT',
+      Circle: 'Kolkata',
+      Message: 'Success',
+    }),
+  });
+
+  const mockDb = { query: async () => ({ rowCount: 1, rows: [] }) };
+  const serviceSettingsPage = createAdminServiceSettingsPage({
+    db: mockDb,
+    encryptServiceConfig: (d) => Buffer.from(JSON.stringify(d)),
+    decryptServiceConfig: (b) => JSON.parse(b.toString()),
+    httpError: (msg, code) => Object.assign(new Error(msg), { statusCode: code }),
+    sendJson: (res, code, data) => { res.statusCode = code; res.data = data; },
+  });
+
+  const saveRes = {};
+  await serviceSettingsPage.handleSavePlanApiSettings({}, saveRes, {
+    isEnabled: true,
+    provider: 'ers',
+    ersApiUserId: '8840457632',
+    ersToken: 'undefined',
+  });
+  assert.equal(saveRes.statusCode, 200);
+  assert.equal(saveRes.data.planApi.provider, 'ers');
+  assert.equal(saveRes.data.planApi.brandName, 'ERS');
+  assert.equal(saveRes.data.planApi.ersApiUserId, '8840457632');
+  assert.equal(saveRes.data.planApi.ersToken, 'undefined');
+  assert.equal(saveRes.data.planApi.circleUrl, 'https://services.easyrechargesolution.com/api/Mobile/OperatorFetchNew');
+
+  const testRes = {};
+  await serviceSettingsPage.handleTestPlanApi({}, testRes, {
+    mobile: '9748479811',
+    provider: 'ers',
+    ersApiUserId: '8840457632',
+    ersToken: 'undefined',
+  });
+  assert.equal(testRes.statusCode, 200);
+  assert.equal(testRes.data.ok, true);
+  assert.equal(testRes.data.brand, 'ERS');
+  assert.equal(testRes.data.operator, 'Airtel');
+  assert.equal(testRes.data.circle, 'Kolkata');
+});
+
+test('Admin Recharge Report - Shows Plan API response below Operator & Circle', async () => {
+  const mockDb = {
+    query: async (sql) => {
+      if (sql.includes('FROM operator_definitions')) return { rows: [], rowCount: 0 };
+      if (sql.includes('FROM recharge_orders r')) {
+        return {
+          rowCount: 1,
+          rows: [{
+            id: 'abcd1234-1111-4111-8111-111111111111',
+            user_id: 'buyer-1',
+            seller_user_id: 'seller-1',
+            mobile_number: '9748479811',
+            operator_name: 'Airtel',
+            operator_code: 'AT',
+            circle_name: 'Kolkata',
+            amount_minor: '1000',
+            margin_minor: '0',
+            cost_minor: '1000',
+            seller_margin_minor: '0',
+            status: 'successful',
+            idempotency_key: '1245',
+            provider_reference: 'OPE123',
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            buyer_username: 'buyer1',
+            buyer_name: 'Buyer One',
+            seller_username: 'seller1',
+            seller_name: 'Seller One',
+            response_payload: {
+              operatorLookup: {
+                ok: true,
+                brand: 'ERS',
+                operator: 'Airtel',
+                rawOperator: 'Airtel',
+                circle: 'Kolkata',
+                rawCircle: 'Kolkata',
+                rawResponse: '{"ERROR":"0","Operator":"Airtel","Circle":"Kolkata"}',
+              },
+            },
+          }],
+        };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+
+  const { sendAdminRechargeReportPage } = createAdminRechargeReportPage({
+    db: mockDb,
+    formatMinorUnits: (m) => (Number(m) / 100).toFixed(2),
+    sendJson: () => {},
+    httpError: (msg, code) => Object.assign(new Error(msg), { statusCode: code }),
+  });
+
+  let html = '';
+  await sendAdminRechargeReportPage(
+    { role: 'admin', username: 'admin' },
+    { writeHead() {}, end(c) { html = String(c); } },
+    new URLSearchParams(''),
+  );
+
+  assert.match(html, /ERS: Airtel \/ Kolkata/, 'Recharge Report must display Plan API lookup badge below Operator');
+  assert.match(html, /\{&quot;ERROR&quot;:&quot;0&quot;,&quot;Operator&quot;:&quot;Airtel&quot;,&quot;Circle&quot;:&quot;Kolkata&quot;\}/, 'Recharge Report must display raw Plan API response snippet below Operator');
 });
