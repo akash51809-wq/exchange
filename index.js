@@ -2552,20 +2552,13 @@ async function seedPlanApiConfig() {
   try {
     const row = await db.query("SELECT id, is_enabled, config_ciphertext FROM admin_service_settings WHERE service_key = 'plan_api'");
     let shouldUpdate = false;
-    let isEnabled = true;
+    const isEnabled = true;
 
     if (row.rowCount === 0) {
       shouldUpdate = true;
     } else {
       try {
-        const decrypted = decryptServiceConfig(row.rows[0].config_ciphertext);
-        isEnabled = row.rows[0].is_enabled !== false;
-        const brand = String(decrypted.brandName || decrypted.activeBrand || '').toUpperCase();
-        const url = String(decrypted.apiUrl || '').toLowerCase();
-        // If old ERS API is present or brand is not ezytm plan API, replace it completely
-        if (brand.includes('ERS') || brand.includes('EASYRECHARGE') || url.includes('easyrechargesolution.com') || decrypted.brandName !== 'ezytm plan API') {
-          shouldUpdate = true;
-        }
+        decryptServiceConfig(row.rows[0].config_ciphertext);
       } catch (_) {
         shouldUpdate = true;
       }
@@ -2573,12 +2566,18 @@ async function seedPlanApiConfig() {
 
     if (shouldUpdate) {
       const ezytmConfig = {
-        brandName: 'ezytm plan API',
-        activeBrand: 'ezytm plan API',
+        provider: 'ezytm',
+        brandName: 'Plan API (EZYTM)',
+        activeBrand: 'Plan API (EZYTM)',
         requestType: 'GET',
         apiUrl: 'https://planapi.in/api/Mobile/OperatorFetchNew',
+        circleUrl: 'https://planapi.in/api/Mobile/OperatorFetchNew',
+        rofferUrl: 'https://planapi.in/api/Mobile/RofferCheck',
         apiUserId: '5100',
         apiPassword: 'amart@74',
+        ersApiUserId: '8840457632',
+        ersToken: 'undefined',
+        ersApiUrl: 'https://services.easyrechargesolution.com/api/Mobile/OperatorFetchNew',
         isEnabled,
       };
       const ciphertext = encryptServiceConfig(ezytmConfig);
@@ -2589,7 +2588,7 @@ async function seedPlanApiConfig() {
          SET is_enabled = EXCLUDED.is_enabled, config_ciphertext = EXCLUDED.config_ciphertext, updated_at = now()`,
         [isEnabled, ciphertext],
       );
-      console.log('[Plan API Migration]: ERS Plan API completely removed from database and replaced with ezytm plan API.');
+      console.log('[Plan API Seed]: Initialized default Plan API configuration.');
     }
   } catch (err) {
     console.warn('[Plan API Seed Warning]:', err.message);
