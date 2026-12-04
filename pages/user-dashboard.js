@@ -237,14 +237,15 @@ module.exports = function createPageModule({ db, adminUiRoot }) {
         ORDER BY amount_minor DESC, txn_count DESC
       `, [user.id]).catch(() => ({ rows: [] })),
 
-      // K. Recent 6 transactions for this user (Buy or Sell)
+      // K. Recent 6 live transactions for this user (Current Date IST only)
       db.query(`
         SELECT r.id, r.mobile_number, r.operator_name, r.circle_name, r.amount_minor,
                r.status, r.provider_reference, r.idempotency_key, r.created_at,
                (CASE WHEN r.user_id = $1 THEN 'Purchase' ELSE 'Sale' END) AS txn_role
         FROM recharge_orders r
-        WHERE r.user_id = $1 OR r.seller_user_id = $1
-        ORDER BY r.created_at DESC
+        WHERE (r.user_id = $1 OR r.seller_user_id = $1)
+          AND (COALESCE(r.request_received_at, r.created_at) AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date
+        ORDER BY COALESCE(r.request_received_at, r.created_at) DESC, r.created_at DESC
         LIMIT 6
       `, [user.id]).catch(() => ({ rows: [] })),
     ]);

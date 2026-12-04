@@ -569,4 +569,130 @@ test('Buyer & Seller Margin - Circle Routing and Seller API Selection Tests', as
     assert.strictEqual(sentPayload?.buyer_margin_percent, undefined);
     assert.strictEqual(sentPayload?.seller_margin_percent, undefined);
   });
+
+  await t.test('Seller Margin Txn Per Minute: saves numeric/blank value, enforces per-minute limit, and overflows to next available API', async () => {
+    // 1. Verify UI + createSellerMargin persistence (both numeric and blank)
+    let insertedParams = [];
+    const marginDb = {
+      query: async (sql, params) => {
+        if (sql.includes('FROM operator_definitions') && sql.includes('minimum_margin_percent')) {
+          return { rows: [{ id: '11111111-1111-4111-8111-111111111111', operator_name: 'Airtel', minimum_margin_percent: 0, maximum_margin_percent: 10 }], rowCount: 1 };
+        }
+        if (sql.includes('FROM operator_definitions')) {
+          return { rows: [{ id: '11111111-1111-4111-8111-111111111111', operator_name: 'Airtel', service_type: 'Mobile Recharge', operator_code: 'AT', minimum_margin_percent: 0, maximum_margin_percent: 10 }], rowCount: 1 };
+        }
+        if (sql.includes('FROM seller_api_settings')) {
+          return { rows: [{ id: 'api-1', name: 'API 1', is_admin_approved: true, approval_status: 'approved' }], rowCount: 1 };
+        }
+        if (sql.includes('FROM seller_margin_settings m')) {
+          return {
+            rows: [{
+              id: 'sm-1', operator_id: '11111111-1111-4111-8111-111111111111', api_name: 'API 1',
+              operator_name: 'Airtel', service_type: 'Mobile Recharge', admin_operator_code: 'AT',
+              circle_name: 'All', amount_type: 'all', amount_min_minor: null, amount_max_minor: null,
+              commission_percent: '3.00', required_min_roffer_minor: 0n, limit_minor: 0n, limit_used_minor: 0n,
+              limit_type: 'unlimited', with_gst: false, is_active: true, is_admin_approved: true,
+              is_roffer: 'all', operator_code: 'AT', txn_per_minute: 2, created_at: new Date().toISOString(),
+            }],
+            rowCount: 1,
+          };
+        }
+        if (sql.includes('FROM seller_margin_settings')) return { rows: [], rowCount: 0 };
+        if (sql.includes('INSERT INTO seller_margin_settings')) {
+          insertedParams.push(params);
+          return { rows: [{ id: 'sm-new' }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+    };
+
+    let currentInput = {
+      apiName: 'API 1',
+      operatorId: '11111111-1111-4111-8111-111111111111',
+      circleName: 'All',
+      amountType: 'all',
+      commissionPercent: '3.00',
+      limitType: 'unlimited',
+      requiredMinRoffer: '0.00',
+      limit: '0.00',
+      txnPerMinute: '2',
+    };
+
+    const page = createUserSalesMarginPage({
+      db: marginDb,
+      formatMinorUnits: (m) => (Number(m || 0) / 100).toFixed(2),
+      getSession: async () => ({ id: 'seller-u1', role: 'user' }),
+      readJson: async () => currentInput,
+      checkSameOrigin: () => {},
+      httpError: (msg, status = 400) => Object.assign(new Error(msg), { statusCode: status }),
+      sendJson: () => {},
+      allowRate: () => true,
+    });
+
+    let html = '';
+    await page.sendUserSalesMarginPage({ id: 'seller-u1' }, { writeHead() {}, end(c) { html = String(c); } }, new URLSearchParams());
+    assert.match(html, /id="txnPerMinute"/);
+    assert.match(html, /<th>Txn \/ Min<\/th>/i);
+    assert.match(html, /2 \/ min/);
+
+    await page.createSellerMargin({ headers: {} }, { writeHead() {}, end() {} });
+    assert.strictEqual(insertedParams[0][14], 2, 'Numeric txnPerMinute must be stored');
+
+    currentInput = { ...currentInput, txnPerMinute: '' };
+    await page.createSellerMargin({ headers: {} }, { writeHead() {}, end() {} });
+    assert.strictEqual(insertedParams[1][14], null, 'Blank txnPerMinute must store NULL (unlimited)');
+
+    // 2. Verify routing: seller-1 has txn_per_minute = 2, seller-2 has txn_per_minute = null (unlimited)
+    const routedSellers = [];
+    const mockSellers = [
+      { seller_margin_id: 'margin-capped-2', user_id: 'seller-capped', commission_percent: '4.00', seller_api_id: 'api-capped', seller_api_name: 'Capped API', txn_per_minute: 2, config_ciphertext: Buffer.from('enc'), api_active: true },
+      { seller_margin_id: 'margin-unlimited', user_id: 'seller-unlimited', commission_percent: '3.00', seller_api_id: 'api-unlim', seller_api_name: 'Unlimited API', txn_per_minute: null, config_ciphertext: Buffer.from('enc'), api_active: true },
+    ];
+    const mockClient = {
+      query: async () => ({ rows: [{ id: 'w1', balance_minor: 500000n, buyer_balance_minor: 500000n }], rowCount: 1 }),
+      release: () => {},
+    };
+    const routingDb = {
+      connect: async () => mockClient,
+      query: async (sql) => {
+        if (sql.includes('SELECT u.id, u.username')) return { rows: [{ id: 'buyer-1', username: 'buyer_u', status: 'active' }], rowCount: 1 };
+        if (sql.includes('FROM operator_definitions')) return { rows: [{ id: 'op-1', operator_name: 'Airtel', operator_code: 'AT', minimum_amount_minor: 1000n, maximum_amount_minor: 1000000n, stop_amounts_minor: [], operator_number_length: 10 }], rowCount: 1 };
+        if (sql.includes('FROM wallets')) return { rows: [{ id: 'w1', balance_minor: 500000n, buyer_balance_minor: 500000n }], rowCount: 1 };
+        if (sql.includes('FROM buyer_margin_settings')) return { rows: [{ id: 'bm-1', commission_percent: '2.00', with_gst: false }], rowCount: 1 };
+        if (sql.includes('FROM seller_margin_settings')) return { rows: mockSellers, rowCount: mockSellers.length };
+        if (sql.includes('INSERT INTO recharge_orders')) return { rows: [{ id: 'ord-1', created_at: new Date() }], rowCount: 1 };
+        return { rows: [], rowCount: 0 };
+      },
+    };
+
+    const service = createBuyerApiService({
+      db: routingDb,
+      formatMinorUnits: () => '0.00',
+      encryptMobile: (m) => Buffer.from(m),
+      decryptMobile: (b) => b.toString(),
+      decryptSellerApiConfig: () => ({}),
+      decryptServiceConfig: () => ({ maxSellerRetryEnabled: true, maxSellerRetryCount: 0, stopSameNumberAmountEnabled: false }),
+      fetchOperatorLookup: async () => null,
+      sendJson: () => {},
+      httpError: (msg, status = 400) => Object.assign(new Error(msg), { statusCode: status }),
+      forwardRechargeToSeller: async ({ sellerApiRow }) => {
+        routedSellers.push(sellerApiRow.user_id);
+        return { ok: true, status: 'SUCCESS', operatorTxnId: 'OP123' };
+      },
+    });
+
+    for (let i = 1; i <= 5; i++) {
+      await service.handleBuyerRecharge(
+        { method: 'GET', headers: {}, socket: { remoteAddress: '127.0.0.1' } },
+        {},
+        new URL(`http://localhost/webservices/api/recharge?username=buyer_u&token=tok&number=987654321${i}&amount=10&operator=AT&ref_id=REF_TPM_${i}`),
+      );
+    }
+
+    assert.deepStrictEqual(
+      routedSellers,
+      ['seller-capped', 'seller-capped', 'seller-unlimited', 'seller-unlimited', 'seller-unlimited'],
+      'First 2 txns must go to seller-capped, overflow 3 txns must automatically route to seller-unlimited without limit',
+    );
+  });
 });
