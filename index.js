@@ -505,7 +505,7 @@ const { sendFrontLandingPage, getWebsiteSettings } = createFrontLandingPage({
   db,
   sendJson,
 });
-const { sendUserSettingIpPage } = createUserSettingIpPage({ db, decryptMobile });
+const { sendUserSettingIpPage } = createUserSettingIpPage({ db, decryptMobile, getGeneralSettings });
 const { sendUserSettingCallbackPage } = createUserSettingCallbackPage({ db, decryptMobile });
 const { sendUserIntegrationRequestPage } = createUserIntegrationRequestPage({ db });
 const { sendSystemChartPage } = createSystemChartPage();
@@ -2620,6 +2620,7 @@ async function getGeneralSettings() {
   }
   const fallback = {
     loginOtpEnabled: false,
+    strictIpWhitelistEnabled: false,
     instantResponseEnabled: true,
     instantResponseSeconds: 15,
     complainAcceptAfterEnabled: false,

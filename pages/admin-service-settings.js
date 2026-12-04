@@ -574,6 +574,32 @@ module.exports = function createAdminServiceSettingsPage({
                       </div>
                     </div>
 
+                    <!-- 1b. Strict API IP Whitelisting -->
+                    <div class="general-list-item">
+                      <div class="general-item-left">
+                        <div class="general-toggle-box">
+                          <label class="compact-switch" title="Toggle Strict API IP Whitelisting">
+                            <input type="checkbox" id="strictIpWhitelistEnabled">
+                            <span class="compact-slider"></span>
+                          </label>
+                          <span id="strictIpWhitelistEnabledStatus" class="compact-switch-badge badge-off">OFF</span>
+                        </div>
+                        <div class="general-item-content">
+                          <h6 class="general-item-title">
+                            <i class="fa fa-lock text-danger"></i> Strict API IP Whitelisting (Approved IP Mandatory)
+                          </h6>
+                          <p class="general-item-desc">
+                            Jab ON hoga, to API User bina kam se kam 1 Approved IP add kiye koi bhi API request (Recharge, Status, Balance, Dispute, Operator) nahi bhej sakega. OFF rehne par bhi jin users ke paas IP list configured hai unhe sirf Approved IP se hi permission milegi.
+                          </p>
+                        </div>
+                      </div>
+                      <div class="general-item-controls">
+                        <span class="badge badge-light border py-2 px-3 text-dark font-weight-normal">
+                          <i class="fa fa-shield text-success mr-1"></i> Approved IP Only
+                        </span>
+                      </div>
+                    </div>
+
                     <!-- 2. Instant Response Time -->
                     <div class="general-list-item">
                       <div class="general-item-left">
@@ -2701,6 +2727,7 @@ module.exports = function createAdminServiceSettingsPage({
           };
 
           setSwitch('loginOtpEnabled', g.loginOtpEnabled);
+          setSwitch('strictIpWhitelistEnabled', Boolean(g.strictIpWhitelistEnabled));
           setSwitch('instantResponseEnabled', g.instantResponseEnabled !== false);
           setVal('instantResponseSeconds', g.instantResponseSeconds ?? 15);
           setSwitch('complainAcceptAfterEnabled', g.complainAcceptAfterEnabled);
@@ -3927,6 +3954,7 @@ module.exports = function createAdminServiceSettingsPage({
     // General Settings Toggle Badges & Logic
     const generalToggles = [
       'loginOtpEnabled',
+      'strictIpWhitelistEnabled',
       'instantResponseEnabled',
       'complainAcceptAfterEnabled',
       'complainMaxAgeEnabled',
@@ -4019,6 +4047,7 @@ module.exports = function createAdminServiceSettingsPage({
 
         const payload = {
           loginOtpEnabled: document.getElementById('loginOtpEnabled').checked,
+          strictIpWhitelistEnabled: document.getElementById('strictIpWhitelistEnabled') ? document.getElementById('strictIpWhitelistEnabled').checked : false,
           instantResponseEnabled: document.getElementById('instantResponseEnabled').checked,
           instantResponseSeconds: Number(document.getElementById('instantResponseSeconds').value) || 15,
           complainAcceptAfterEnabled: document.getElementById('complainAcceptAfterEnabled').checked,
@@ -4486,6 +4515,7 @@ module.exports = function createAdminServiceSettingsPage({
       result.general = {
         isEnabled: true,
         loginOtpEnabled: false,
+        strictIpWhitelistEnabled: false,
         instantResponseEnabled: true,
         instantResponseSeconds: 15,
         complainAcceptAfterEnabled: false,
@@ -4634,6 +4664,7 @@ module.exports = function createAdminServiceSettingsPage({
   async function handleSaveGeneralSettings(request, response, input) {
     const config = {
       loginOtpEnabled: Boolean(input.loginOtpEnabled),
+      strictIpWhitelistEnabled: Boolean(input.strictIpWhitelistEnabled),
       instantResponseEnabled: Boolean(input.instantResponseEnabled),
       instantResponseSeconds: Math.max(1, parseInt(input.instantResponseSeconds, 10) || 15),
       complainAcceptAfterEnabled: Boolean(input.complainAcceptAfterEnabled),
