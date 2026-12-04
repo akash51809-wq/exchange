@@ -52,6 +52,7 @@ const ADMIN_PANEL_MENU = [
     { label: 'Create Operator', path: '/admin/settings/create-operator' },
     { label: 'Show Operator', path: '/admin/settings/show-operator' },
     { label: 'Service Settings', path: '/admin/settings/service-settings' },
+    { label: 'Emergency Lock', path: '/admin/settings/emergency-lock' },
     { label: 'Notification Settings', path: '/admin/settings/notifications' },
     { label: 'Send Bulk WhatsApp', path: '/admin/settings/send-bulk-whatsapp' },
     { label: 'Send Bulk Email', path: '/admin/settings/send-bulk-email' },

@@ -10,6 +10,7 @@ module.exports = function createUserWalletExchangePage({
   formatMinorUnits,
   sendJson,
   httpError,
+  getEmergencyLockSettings,
 }) {
   /**
    * Helper: format rupees
@@ -550,6 +551,13 @@ module.exports = function createUserWalletExchangePage({
   async function handleUserWalletExchange(request, response, user) {
     if (!user || user.role !== 'user') {
       throw httpError('Unauthorized user access required.', 401);
+    }
+
+    if (typeof getEmergencyLockSettings === 'function') {
+      const lockCfg = await getEmergencyLockSettings();
+      if (lockCfg && lockCfg.walletDebitOff) {
+        throw httpError(lockCfg.reason || 'Wallet Debit is temporarily disabled under Emergency Lock.', 503);
+      }
     }
 
     let body = '';
