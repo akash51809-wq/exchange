@@ -20,6 +20,14 @@ const CIRCLES = [
 ];
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const FALLBACK_SELLER_UUID_EXPR = `COALESCE(
+  r.seller_user_id,
+  CASE
+    WHEN (r.response_payload->'routing_attempts'->-1->>'seller_user_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    THEN (r.response_payload->'routing_attempts'->-1->>'seller_user_id')::uuid
+    ELSE NULL
+  END
+)`;
 
 module.exports = function createAdminRechargeReportPage({
   db,
@@ -110,6 +118,14 @@ module.exports = function createAdminRechargeReportPage({
         ? Number(row.seller_margin_percent).toFixed(2)
         : (amtNum > 0 && row.seller_margin_minor ? ((Number(row.seller_margin_minor) / amtNum) * 100).toFixed(2) : '0.00');
 
+      const routingAttempts = Array.isArray(payload.routing_attempts) ? payload.routing_attempts : [];
+      const lastAttempt = routingAttempts.length > 0 ? routingAttempts[routingAttempts.length - 1] : null;
+      const effectiveSellerId = row.seller_user_id || (lastAttempt && lastAttempt.seller_user_id) || null;
+      const sellerDisplayName = row.seller_name || row.seller_username || (lastAttempt && lastAttempt.seller_api_name) || (effectiveSellerId ? 'Seller' : '');
+      const sellerSubLabel = row.seller_username
+        ? `@${row.seller_username}`
+        : (lastAttempt && lastAttempt.seller_api_name ? lastAttempt.seller_api_name : 'n/a');
+
       return `
         <tr data-order-id="${row.id}">
           <td class="text-center font-weight-bold text-muted">${index + 1}</td>
@@ -139,9 +155,9 @@ module.exports = function createAdminRechargeReportPage({
             </div>
           </td>
           <td>
-            ${row.seller_user_id ? `
-              <span class="font-weight-bold text-dark d-block text-truncate" style="max-width:115px;" title="${escapeHtml(row.seller_name || '')}">${escapeHtml(row.seller_name || row.seller_username || 'Seller')}</span>
-              <small class="text-muted text-monospace d-block text-truncate" style="max-width:115px;">@${escapeHtml(row.seller_username || 'n/a')}</small>
+            ${(effectiveSellerId || sellerDisplayName) ? `
+              <span class="font-weight-bold text-dark d-block text-truncate" style="max-width:115px;" title="${escapeHtml(sellerDisplayName)}">${escapeHtml(sellerDisplayName)}</span>
+              <small class="text-muted text-monospace d-block text-truncate" style="max-width:115px;">${escapeHtml(sellerSubLabel)}</small>
               <div class="mt-1">
                 <span class="badge badge-info font-weight-bold px-1 py-0 text-white" style="font-size:9.5px;background:#0284c7;" title="Seller Debited Margin: ${sellerMarginPct}% (₹${sellerMarginAmt})">
                   Margin: ${sellerMarginPct}% (₹${sellerMarginAmt})
@@ -938,7 +954,7 @@ module.exports = function createAdminRechargeReportPage({
              u_seller.username AS seller_username, u_seller.name AS seller_name
       FROM recharge_orders r
       LEFT JOIN users u_buyer ON u_buyer.id = r.user_id
-      LEFT JOIN users u_seller ON u_seller.id = r.seller_user_id
+      LEFT JOIN users u_seller ON u_seller.id = ${FALLBACK_SELLER_UUID_EXPR}
       ${whereClause}
       ORDER BY COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) DESC, r.created_at DESC, r.id DESC
       ${limitClause}
@@ -1244,7 +1260,7 @@ module.exports = function createAdminRechargeReportPage({
              u_seller.username AS seller_username, u_seller.name AS seller_name
       FROM recharge_orders r
       LEFT JOIN users u_buyer ON u_buyer.id = r.user_id
-      LEFT JOIN users u_seller ON u_seller.id = r.seller_user_id
+      LEFT JOIN users u_seller ON u_seller.id = ${FALLBACK_SELLER_UUID_EXPR}
       ${whereClause}
       ORDER BY COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) DESC, r.created_at DESC, r.id DESC
       ${limitClause}
@@ -1471,7 +1487,7 @@ module.exports = function createAdminRechargeReportPage({
              u_seller.username AS seller_username, u_seller.name AS seller_name
       FROM recharge_orders r
       LEFT JOIN users u_buyer ON u_buyer.id = r.user_id
-      LEFT JOIN users u_seller ON u_seller.id = r.seller_user_id
+      LEFT JOIN users u_seller ON u_seller.id = ${FALLBACK_SELLER_UUID_EXPR}
       ORDER BY COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) DESC, r.created_at DESC, r.id DESC
       LIMIT 50
     `;
@@ -1654,7 +1670,7 @@ module.exports = function createAdminRechargeReportPage({
              u_seller.username AS seller_username, u_seller.name AS seller_name
       FROM recharge_orders r
       LEFT JOIN users u_buyer ON u_buyer.id = r.user_id
-      LEFT JOIN users u_seller ON u_seller.id = r.seller_user_id
+      LEFT JOIN users u_seller ON u_seller.id = ${FALLBACK_SELLER_UUID_EXPR}
       ORDER BY COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) DESC, r.created_at DESC, r.id DESC
       LIMIT 50
     `;
@@ -1745,6 +1761,11 @@ module.exports = function createAdminRechargeReportPage({
 
       const sanitize = (val) => `"${String(val || '').replace(/"/g, '""')}"`;
 
+      const routingAttempts = Array.isArray(payload.routing_attempts) ? payload.routing_attempts : [];
+      const lastAttempt = routingAttempts.length > 0 ? routingAttempts[routingAttempts.length - 1] : null;
+      const csvSellerName = row.seller_name || row.seller_username || (lastAttempt && lastAttempt.seller_api_name) || 'Direct';
+      const csvSellerId = row.seller_user_id || (lastAttempt && lastAttempt.seller_user_id) || '';
+
       return [
         sanitize('RCH-' + row.id.slice(0, 8).toUpperCase()),
         sanitize(formatDateTime(row.actual_received_at || row.created_at)),
@@ -1753,8 +1774,8 @@ module.exports = function createAdminRechargeReportPage({
         sanitize(row.user_id),
         sanitize(bMarginPct + '%'),
         sanitize(bMarginAmt),
-        sanitize(row.seller_name || row.seller_username || 'Direct'),
-        sanitize(row.seller_user_id || ''),
+        sanitize(csvSellerName),
+        sanitize(csvSellerId),
         sanitize(sMarginPct + '%'),
         sanitize(sMarginAmt),
         sanitize(row.operator_name || row.operator_code || ''),
@@ -2228,7 +2249,7 @@ module.exports = function createAdminRechargeReportPage({
               u_seller.username AS seller_username, u_seller.name AS seller_name
        FROM recharge_orders r
        LEFT JOIN users u_buyer ON u_buyer.id = r.user_id
-       LEFT JOIN users u_seller ON u_seller.id = r.seller_user_id
+       LEFT JOIN users u_seller ON u_seller.id = ${FALLBACK_SELLER_UUID_EXPR}
        WHERE r.id::text = $1 OR r.idempotency_key = $1 OR r.provider_reference = $1`,
       [orderId],
     );

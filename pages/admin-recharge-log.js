@@ -12,6 +12,22 @@ const CIRCLES = [
 ];
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const FALLBACK_SELLER_UUID_EXPR = `COALESCE(
+  r.seller_user_id,
+  CASE
+    WHEN (r.response_payload->'routing_attempts'->-1->>'seller_user_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    THEN (r.response_payload->'routing_attempts'->-1->>'seller_user_id')::uuid
+    ELSE NULL
+  END
+)`;
+const FALLBACK_SELLER_API_UUID_EXPR = `COALESCE(
+  r.seller_api_id,
+  CASE
+    WHEN (r.response_payload->'routing_attempts'->-1->>'seller_api_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    THEN (r.response_payload->'routing_attempts'->-1->>'seller_api_id')::uuid
+    ELSE NULL
+  END
+)`;
 
 module.exports = function createAdminRechargeLogPage({
   db,
@@ -85,6 +101,7 @@ module.exports = function createAdminRechargeLogPage({
       const inboundUrl = inboundReq.url || '/api/recharge';
 
       const routingAttempts = Array.isArray(payload.routing_attempts) ? payload.routing_attempts : [];
+      const lastAttempt = routingAttempts.length > 0 ? routingAttempts[routingAttempts.length - 1] : null;
       const rehitCount = Math.max(0, routingAttempts.length - 1);
 
       let targetUrl = '-';
@@ -114,8 +131,8 @@ module.exports = function createAdminRechargeLogPage({
         sanitize(formatDateTime(row.created_at)),
         sanitize(row.buyer_username || 'N/A'),
         sanitize(inboundUrl),
-        sanitize(row.seller_username || 'Direct'),
-        sanitize(row.seller_api_name || 'Internal Stock'),
+        sanitize(row.seller_username || (lastAttempt && lastAttempt.seller_api_name) || 'Direct'),
+        sanitize(row.seller_api_name || (lastAttempt && lastAttempt.seller_api_name) || 'Internal Stock'),
         sanitize(targetUrl),
         sanitize(mobile),
         sanitize(row.operator_name || row.operator_code || ''),
@@ -220,8 +237,8 @@ module.exports = function createAdminRechargeLogPage({
              d.dispute_code
       FROM recharge_orders r
       LEFT JOIN users u_buyer ON u_buyer.id = r.user_id
-      LEFT JOIN users u_seller ON u_seller.id = r.seller_user_id
-      LEFT JOIN seller_api_settings s_api ON s_api.id = r.seller_api_id
+      LEFT JOIN users u_seller ON u_seller.id = ${FALLBACK_SELLER_UUID_EXPR}
+      LEFT JOIN seller_api_settings s_api ON s_api.id = ${FALLBACK_SELLER_API_UUID_EXPR}
       LEFT JOIN recharge_disputes d ON d.order_id = r.id
       ${whereClause}
       ORDER BY COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) DESC, r.created_at DESC, r.id DESC
@@ -278,7 +295,10 @@ module.exports = function createAdminRechargeLogPage({
 
         const payload = typeof row.response_payload === 'object' && row.response_payload !== null ? row.response_payload : {};
         const routingAttempts = Array.isArray(payload.routing_attempts) ? payload.routing_attempts : [];
+        const lastAttempt = routingAttempts.length > 0 ? routingAttempts[routingAttempts.length - 1] : null;
         const isRehit = routingAttempts.length > 1;
+        const logSellerDisplayName = row.seller_name || row.seller_username || (lastAttempt && lastAttempt.seller_api_name) || 'Direct Engine';
+        const logSellerApiName = row.seller_api_name || (lastAttempt && lastAttempt.seller_api_name) || 'Stock Route';
 
         const inboundReq = payload.inbound_request || {};
         const inboundUrl = inboundReq.url || '/api/recharge';
@@ -426,9 +446,9 @@ module.exports = function createAdminRechargeLogPage({
               <small class="text-muted font-monospace d-block"><code>${escapeHtml(inboundMethod)}</code> ${escapeHtml(inboundUrl)}</small>
             </td>
             <td>
-              <strong class="text-dark d-block" style="font-size:12.5px;">${escapeHtml(row.seller_name || row.seller_username || 'Direct Engine')}</strong>
+              <strong class="text-dark d-block" style="font-size:12.5px;">${escapeHtml(logSellerDisplayName)}</strong>
               <span class="badge badge-light border text-monospace text-muted" style="font-size:10px;">
-                ${escapeHtml(row.seller_api_name || 'Stock Route')}
+                ${escapeHtml(logSellerApiName)}
               </span>
             </td>
             <td>
