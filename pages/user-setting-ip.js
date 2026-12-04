@@ -4,7 +4,7 @@ const { escapeHtml } = require('../lib/page-utils');
 const { renderUserNavigation } = require('../config/user-panel-menu');
 const { addPanelChrome } = require('../lib/panel-chrome');
 
-module.exports = function createUserSettingIpPage({ db, decryptMobile }) {
+module.exports = function createUserSettingIpPage({ db, decryptMobile, getGeneralSettings }) {
 
   function formatDateTime(isoString) {
     if (!isoString) return '-';
@@ -42,6 +42,15 @@ module.exports = function createUserSettingIpPage({ db, decryptMobile }) {
     }
     const maskedEmail = (userRow?.email || '').replace(/^(.{2})(.*)(@.*)$/, (_, a, b, c) => a + '•••' + c);
 
+    // Fetch general settings if provided to check strict IP whitelist mode
+    let strictIpMode = false;
+    if (typeof getGeneralSettings === 'function') {
+      try {
+        const gs = await getGeneralSettings();
+        strictIpMode = Boolean(gs && gs.strictIpWhitelistEnabled);
+      } catch {}
+    }
+
     // Fetch whitelisted IPs
     const ipRes = await db.query(
       `SELECT id, ip_address, status, created_at
@@ -51,13 +60,22 @@ module.exports = function createUserSettingIpPage({ db, decryptMobile }) {
       [user.id],
     );
 
+    const approvedCount = ipRes.rows.filter((r) => ['approved', 'active'].includes(String(r.status || '').toLowerCase())).length;
+
     const rowsHtml = ipRes.rows.map((row, idx) => {
+      const stLower = String(row.status || '').toLowerCase();
+      let statusBadge = '<span class="badge badge-danger"><i class="fa fa-ban"></i> Inactive</span>';
+      if (stLower === 'approved' || stLower === 'active') {
+        statusBadge = '<span class="badge badge-success" style="background:#22c55e;"><i class="fa fa-shield"></i> Approved &amp; Active</span>';
+      } else if (stLower === 'pending') {
+        statusBadge = '<span class="badge badge-warning text-dark"><i class="fa fa-clock-o"></i> Pending Approval</span>';
+      }
       return `
         <tr>
           <td class="text-center font-weight-bold text-muted">${idx + 1}</td>
           <td class="font-monospace font-weight-bold text-primary" style="font-size:14px;">${escapeHtml(row.ip_address)}</td>
           <td class="text-center">
-            <span class="badge badge-success" style="background:#22c55e;"><i class="fa fa-shield"></i> Approved & Active</span>
+            ${statusBadge}
           </td>
           <td class="small text-muted font-monospace">${escapeHtml(formatDateTime(row.created_at))}</td>
           <td class="text-center">
@@ -107,12 +125,14 @@ module.exports = function createUserSettingIpPage({ db, decryptMobile }) {
         <div class="card shadow-sm border-0">
           <div class="card-header bg-light py-2 d-flex justify-content-between align-items-center">
             <h5 class="card-title mb-0 text-dark" style="font-size:15px;">
-              <i class="fa fa-list mr-1"></i> Approved IP Addresses (${ipRes.rowCount})
+              <i class="fa fa-list mr-1"></i> Approved IP Addresses (${approvedCount})
             </h5>
             <div class="small text-muted">
-              ${ipRes.rowCount === 0
-                ? '<span class="badge badge-warning text-dark"><i class="fa fa-info-circle"></i> No IP added: Buy requests allowed from any IP</span>'
-                : '<span class="badge badge-success" style="background:#22c55e;"><i class="fa fa-lock"></i> Strict Protection: Only whitelisted IPs can make buy requests</span>'}
+              ${approvedCount === 0
+                ? (strictIpMode
+                  ? '<span class="badge badge-danger"><i class="fa fa-ban"></i> Strict Mode ON: API requests blocked until an Approved IP is added</span>'
+                  : '<span class="badge badge-warning text-dark"><i class="fa fa-info-circle"></i> No IP added: Requests allowed from any IP</span>')
+                : '<span class="badge badge-success" style="background:#22c55e;"><i class="fa fa-lock"></i> Strict Protection: Only Approved IPs can send API requests</span>'}
             </div>
           </div>
           <div class="card-body p-0">

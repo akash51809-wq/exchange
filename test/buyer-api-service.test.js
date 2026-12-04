@@ -1089,5 +1089,99 @@ describe('Buyer API Service & Seller Routing Safety Tests', () => {
     assert.strictEqual(responses[2].code, 409);
     assert.strictEqual(responses[2].body.errorcode, 'ERR_REPLAY_DETECTED');
   });
+
+  it('IP Whitelisting: blocks unapproved IPs when strictIpWhitelistEnabled is ON (including 0 IPs) and blocks pending/rejected rows even when OFF', async () => {
+    // Part A: Strict mode ON with 0 approved IPs -> rejects across Recharge, Operators, and Operator Lookup with errorcode 107
+    const responsesA = [];
+    const strictService = createBuyerApiService({
+      db: {
+        query: async (sql) => {
+          if (sql.includes('SELECT u.id, u.username')) return { rows: [{ id: 'b-strict', username: 'strictuser', status: 'active' }], rowCount: 1 };
+          if (sql.includes('FROM admin_service_settings')) return { rows: [{ is_enabled: true, config_ciphertext: Buffer.from('cfg') }], rowCount: 1 };
+          return { rows: [], rowCount: 0 };
+        },
+      },
+      decryptServiceConfig: () => ({ strictIpWhitelistEnabled: true }),
+      sendJson: (_r, code, body) => { responsesA.push({ code, body }); },
+    });
+
+    await strictService.handleBuyerRecharge(
+      { method: 'GET', headers: {}, socket: { remoteAddress: '203.0.113.10' } },
+      {},
+      new URL('http://localhost/webservices/api/recharge?api_token=tok&number=9876543210&amount=100&operator=AT&ref_id=R_STRICT_1'),
+    );
+    await strictService.handleBuyerOperators(
+      { method: 'GET', headers: {}, socket: { remoteAddress: '203.0.113.10' } },
+      {},
+      new URL('http://localhost/webservices/api/operators?api_token=tok'),
+    );
+    await strictService.handleBuyerOperatorLookup(
+      { method: 'GET', headers: {}, socket: { remoteAddress: '203.0.113.10' } },
+      {},
+      new URL('http://localhost/webservices/api/operator-lookup?api_token=tok&number=9876543210'),
+    );
+
+    assert.strictEqual(responsesA.length, 3);
+    for (const r of responsesA) {
+      assert.strictEqual(r.code, 403);
+      assert.strictEqual(r.body.errorcode, '107');
+      assert.match(r.body.message, /IP not whitelisted/i);
+    }
+
+    // Part B: Strict mode OFF, user has pending/rejected row (COUNT > 0) and 0 approved rows -> still blocked!
+    const pendingService = createBuyerApiService({
+      db: {
+        query: async (sql) => {
+          if (sql.includes('SELECT u.id, u.username')) return { rows: [{ id: 'b-pend', username: 'penduser', status: 'active' }], rowCount: 1 };
+          if (sql.includes('SELECT COUNT(*)::int AS cnt FROM user_whitelisted_ips')) return { rows: [{ cnt: 1 }], rowCount: 1 };
+          if (sql.includes('FROM admin_service_settings')) return { rows: [{ is_enabled: true, config_ciphertext: Buffer.from('cfg') }], rowCount: 1 };
+          return { rows: [], rowCount: 0 };
+        },
+      },
+      decryptServiceConfig: () => ({ strictIpWhitelistEnabled: false }),
+      sendJson: () => {},
+    });
+
+    await assert.rejects(
+      () => pendingService.authenticateBuyer({ api_token: 'tok' }, { method: 'GET', headers: {}, socket: { remoteAddress: '203.0.113.55' } }),
+      (err) => {
+        assert.strictEqual(err.statusCode, 403);
+        assert.strictEqual(err.errorcode, '107');
+        return true;
+      },
+    );
+  });
+
+  it('Admin Service Settings renders and saves strictIpWhitelistEnabled toggle', async () => {
+    const createAdminServiceSettingsPage = require('../pages/admin-service-settings');
+    let savedConfig = null;
+    const savedHtml = [];
+    const { sendAdminServiceSettingsPage, handleSaveGeneralSettings } = createAdminServiceSettingsPage({
+      db: {
+        query: async (sql, params) => {
+          if (sql.includes('INSERT INTO admin_service_settings') && params?.[0]) {
+            savedConfig = params[0];
+          }
+          return { rows: [], rowCount: 0 };
+        },
+      },
+      encryptServiceConfig: (obj) => obj,
+      decryptServiceConfig: (obj) => obj,
+      sendJson: () => {},
+    });
+
+    await sendAdminServiceSettingsPage(
+      { id: 'admin-1', role: 'admin', username: 'admin' },
+      { writeHead: () => {}, end: (h) => savedHtml.push(String(h)) },
+    );
+    const html = savedHtml[0] || '';
+    assert.ok(html.includes('id="strictIpWhitelistEnabled"'), 'General Settings HTML must include strictIpWhitelistEnabled toggle');
+
+    await handleSaveGeneralSettings({}, {}, { strictIpWhitelistEnabled: true });
+    assert.strictEqual(savedConfig?.strictIpWhitelistEnabled, true, 'handleSaveGeneralSettings must persist strictIpWhitelistEnabled=true');
+
+    await handleSaveGeneralSettings({}, {}, { strictIpWhitelistEnabled: false });
+    assert.strictEqual(savedConfig?.strictIpWhitelistEnabled, false, 'handleSaveGeneralSettings must persist strictIpWhitelistEnabled=false');
+  });
 });
 
