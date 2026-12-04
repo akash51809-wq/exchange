@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const createUserIpLogPage = require('../pages/user-ip-log');
 const createAdminRechargeReportPage = require('../pages/admin-recharge-report');
 const createAdminUserLoginHistoryPage = require('../pages/admin-user-login-history');
+const createBuyerApiService = require('../lib/buyer-api-service');
 
 test('User IP Log Page - Component Rendering & Elements', async (t) => {
   const mockDb = {
@@ -279,4 +280,189 @@ test('Admin Recharge Report - Waterfall Log Handler Structure', async (t) => {
   // Hop 3: SupplierRequest Attempt 2 / Rehit
   assert.ok(mockResponse.body.waterfall[2].log_type.includes('Rehit'), 'Hop 3 is marked as Rehit');
   assert.strictEqual(mockResponse.body.waterfall[2].url, 'http://amrecharge.com/API/TransactionAPI');
+});
+
+test('Admin Recharge Report - Shows Seller Name on Failed Orders even when seller_user_id is null via routing_attempts fallback', async () => {
+  let capturedSql = '';
+  const mockDb = {
+    query: async (sql) => {
+      if (sql.includes('FROM operator_definitions')) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.includes('FROM recharge_orders r')) {
+        capturedSql = sql;
+        return {
+          rowCount: 2,
+          rows: [
+            {
+              id: '9e5555b6-1111-4111-8111-111111111111',
+              user_id: 'buyer-1',
+              seller_user_id: null,
+              mobile_number: '9748479811',
+              operator_name: 'Airtel',
+              operator_code: 'AT',
+              circle_name: 'All',
+              amount_minor: '1000',
+              margin_minor: '0',
+              cost_minor: '1000',
+              seller_margin_minor: '0',
+              buyer_margin_percent: '0',
+              seller_margin_percent: '0',
+              status: 'failed',
+              idempotency_key: '1245',
+              provider_reference: 'TXN1796365544134',
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+              buyer_username: '7081202939',
+              buyer_name: 'INTELGRID TECHNOLOGY',
+              seller_username: 'goyalpay',
+              seller_name: 'Goyal Pay',
+              response_payload: {
+                duration_ms: 4300,
+                routing_attempts: [
+                  {
+                    attempt: 1,
+                    seller_user_id: '238a2ed5-ed1b-4b62-8b45-b7e58e1c97ad',
+                    seller_api_id: 'sapi-1',
+                    seller_api_name: 'Goyal Pay API',
+                    status: 'FAILURE',
+                  },
+                ],
+              },
+            },
+            {
+              id: '34db388d-1111-4111-8111-222222222222',
+              user_id: 'buyer-1',
+              seller_user_id: null,
+              mobile_number: '9748479811',
+              operator_name: 'Airtel',
+              operator_code: 'AT',
+              circle_name: 'All',
+              amount_minor: '1000',
+              margin_minor: '0',
+              cost_minor: '1000',
+              seller_margin_minor: '0',
+              buyer_margin_percent: '0',
+              seller_margin_percent: '0',
+              status: 'failed',
+              idempotency_key: '123456789',
+              provider_reference: 'TXN1796365486577',
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+              buyer_username: '7081202939',
+              buyer_name: 'INTELGRID TECHNOLOGY',
+              seller_username: null,
+              seller_name: null,
+              response_payload: {
+                duration_ms: 4100,
+                routing_attempts: [],
+              },
+            },
+          ],
+        };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+
+  const { sendAdminRechargeReportPage } = createAdminRechargeReportPage({
+    db: mockDb,
+    formatMinorUnits: (m) => (Number(m) / 100).toFixed(2),
+    sendJson: () => {},
+    httpError: (msg, code) => Object.assign(new Error(msg), { statusCode: code }),
+  });
+
+  let html = '';
+  await sendAdminRechargeReportPage(
+    { role: 'admin', username: 'admin' },
+    { writeHead() {}, end(c) { html = String(c); } },
+    new URLSearchParams(''),
+  );
+
+  assert.match(capturedSql, /routing_attempts/, 'SQL query must join seller via routing_attempts fallback');
+  assert.match(html, /Goyal Pay/, 'Failed order with routing attempt must display Seller Name');
+  assert.match(html, /@goyalpay/, 'Failed order with routing attempt must display Seller Username');
+  assert.match(html, /Direct \/ None/, 'Order with zero routing attempts still shows Direct / None');
+});
+
+test('Buyer API Service - Records attempted seller_user_id and seller_api_id on failed recharge_orders', async () => {
+  const executedQueries = [];
+  const mockClient = {
+    query: async (sql) => {
+      if (sql.includes('FROM wallets') && sql.includes('FOR UPDATE')) {
+        return { rows: [{ id: 'w-1', balance_minor: 100000n, buyer_balance_minor: 100000n }], rowCount: 1 };
+      }
+      if (sql.includes('UPDATE wallets')) {
+        return { rows: [{ balance_minor: 99000n, buyer_balance_minor: 99000n }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+    release: () => {},
+  };
+
+  const mockDb = {
+    connect: async () => mockClient,
+    query: async (sql, params) => {
+      executedQueries.push({ sql, params });
+      if (sql.includes('FROM users') && sql.includes('api_token')) {
+        return { rows: [{ id: 'buyer-1', username: '7081202939', role: 'user', status: 'active', api_token: 'tok' }], rowCount: 1 };
+      }
+      if (sql.includes('FROM user_whitelisted_ips')) {
+        return { rows: [{ ip_address: '127.0.0.1' }], rowCount: 1 };
+      }
+      if (sql.includes('FROM operator_definitions')) {
+        return { rows: [{ id: 'op-1', operator_name: 'Airtel', operator_code: 'AT', service_type: 'Mobile Recharge', minimum_amount_minor: 1000n, maximum_amount_minor: 1000000n, stop_amounts_minor: [], operator_number_length: 10 }], rowCount: 1 };
+      }
+      if (sql.includes('FROM wallets')) {
+        return { rows: [{ id: 'w-1', balance_minor: 100000n, buyer_balance_minor: 100000n }], rowCount: 1 };
+      }
+      if (sql.includes('FROM buyer_margin_settings')) {
+        return { rows: [{ id: 'bm-1', commission_percent: '2.00', with_gst: false }], rowCount: 1 };
+      }
+      if (sql.includes('FROM seller_margin_settings')) {
+        return {
+          rows: [{
+            seller_margin_id: 'sm-1',
+            user_id: 'seller-uuid-1234',
+            commission_percent: '3.00',
+            seller_api_id: 'sapi-uuid-5678',
+            seller_api_name: 'Test Seller API',
+            config_ciphertext: Buffer.from('mock'),
+            api_active: true,
+          }],
+          rowCount: 1,
+        };
+      }
+      if (sql.includes('INSERT INTO recharge_orders')) {
+        return { rows: [{ id: 'failed-order-1' }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+
+  const service = createBuyerApiService({
+    db: mockDb,
+    formatMinorUnits: () => '0.00',
+    encryptMobile: (m) => Buffer.from(m),
+    decryptMobile: (b) => b.toString(),
+    decryptSellerApiConfig: () => ({ apiUrl: 'https://api.example.com', method: 'GET' }),
+    decryptServiceConfig: () => ({ maxSellerRetryEnabled: true, maxSellerRetryCount: 2, stopSameNumberAmountEnabled: false }),
+    fetchOperatorLookup: async () => null,
+    sendJson: () => {},
+    httpError: (msg, code = 400) => Object.assign(new Error(msg), { statusCode: code }),
+    forwardRechargeToSeller: async () => ({ ok: false, status: 'FAILURE', message: 'Operator timeout' }),
+  });
+
+  await service.handleBuyerRecharge(
+    { method: 'GET', headers: {}, socket: { remoteAddress: '127.0.0.1' } },
+    {},
+    new URL('http://localhost/webservices/api/recharge?username=7081202939&token=tok&number=9748479811&amount=10&operator=AT&ref_id=1245'),
+  );
+
+  const failedInsert = executedQueries.find((q) => q.sql.includes('INSERT INTO recharge_orders'));
+  assert.ok(failedInsert, 'Failed recharge order must be inserted');
+  assert.ok(failedInsert.sql.includes('seller_user_id'), 'Failed insert SQL must include seller_user_id');
+  assert.ok(failedInsert.sql.includes('seller_api_id'), 'Failed insert SQL must include seller_api_id');
+  assert.ok(failedInsert.params.includes('seller-uuid-1234'), 'Failed insert params must include attempted seller_user_id');
+  assert.ok(failedInsert.params.includes('sapi-uuid-5678'), 'Failed insert params must include attempted seller_api_id');
 });
