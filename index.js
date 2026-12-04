@@ -149,6 +149,8 @@ const createSystemChartPage = require('./pages/system-chart');
 const { sendNotFoundPage } = require('./pages/not-found');
 const createUserSettingIpPage = require('./pages/user-setting-ip');
 const createUserSettingCallbackPage = require('./pages/user-setting-callback');
+const { createEmergencyLockService } = require('./lib/emergency-lock');
+const createAdminEmergencyLockPage = require('./pages/admin-emergency-lock');
 
 function isApiRequest(request, url) {
   if (!url) return false;
@@ -255,6 +257,11 @@ const { sendUserSellerSalesTxnPage } = createUserSellerSalesTxnPage({ db, format
 const { sendUserBuyerPurchaseTxnPage } = createUserBuyerPurchaseTxnPage({ db, formatMinorUnits, decryptMobile });
 const { sendUserSellerSalesDisputePage } = createUserSellerSalesDisputePage({ db, formatMinorUnits, decryptMobile });
 const { sendAdminDisputesPage } = createAdminDisputesPage({ db, formatMinorUnits, decryptMobile });
+const emergencyLockService = createEmergencyLockService({
+  db,
+  encryptServiceConfig,
+  decryptServiceConfig,
+});
 const {
   handleBuyerRecharge,
   handleBuyerStatus,
@@ -263,7 +270,16 @@ const {
   handleBuyerOperators,
   handleBuyerOperatorLookup,
   handleGetCredentials,
-} = createBuyerApiService({ db, formatMinorUnits, encryptMobile, decryptMobile, decryptSellerApiConfig, decryptServiceConfig, fetchOperatorLookup, sendJson, httpError });
+} = createBuyerApiService({ db, formatMinorUnits, encryptMobile, decryptMobile, decryptSellerApiConfig, decryptServiceConfig, fetchOperatorLookup, sendJson, httpError, getEmergencyLockSettings: emergencyLockService.getEmergencyLockSettings });
+const {
+  sendAdminEmergencyLockPage,
+  handleGetEmergencyLock,
+  handleSaveEmergencyLock,
+} = createAdminEmergencyLockPage({
+  db,
+  emergencyLockService,
+  sendJson,
+});
 const { sendAdminFundRequestsPage } = createAdminFundRequestsPage({ db, formatMinorUnits, decryptFundField });
 const { sendAdminBankListPage } = createAdminBankListPage({ db });
 const { sendAdminCreateOperatorPage } = createAdminCreateOperatorPage({});
@@ -500,6 +516,7 @@ const {
   formatMinorUnits,
   sendJson,
   httpError,
+  getEmergencyLockSettings: emergencyLockService.getEmergencyLockSettings,
 });
 const { sendFrontLandingPage, getWebsiteSettings } = createFrontLandingPage({
   db,
@@ -5514,6 +5531,14 @@ async function handleRequest(request, response) {
         statusCode = 200;
         return;
       }
+      if (url.pathname === '/admin/settings/emergency-lock') {
+        const admin = await getSession(request);
+        if (!admin) throw httpError('login required', 401);
+        if (admin.role !== 'admin') throw httpError('admin access required', 403);
+        await sendAdminEmergencyLockPage(admin, response);
+        statusCode = 200;
+        return;
+      }
       if (url.pathname === '/admin/settings/website-settings' || url.pathname === '/admin/website-settings') {
         const admin = await getSession(request);
         if (!admin) throw httpError('login required', 401);
@@ -5565,6 +5590,14 @@ async function handleRequest(request, response) {
         if (!admin) throw httpError('login required', 401);
         if (admin.role !== 'admin') throw httpError('admin access required', 403);
         await handleGetServices(request, response);
+        statusCode = response.statusCode || 200;
+        return;
+      }
+      if (url.pathname === '/api/admin/settings/emergency-lock') {
+        const admin = await getSession(request);
+        if (!admin) throw httpError('login required', 401);
+        if (admin.role !== 'admin') throw httpError('admin access required', 403);
+        await handleGetEmergencyLock(request, response);
         statusCode = response.statusCode || 200;
         return;
       }
@@ -6773,6 +6806,16 @@ async function handleRequest(request, response) {
         statusCode = response.statusCode || 200;
         return;
       }
+      if (url.pathname === '/api/admin/settings/emergency-lock') {
+        checkSameOrigin(request);
+        const admin = await getSession(request);
+        if (!admin) throw httpError('login required', 401);
+        if (admin.role !== 'admin') throw httpError('admin access required', 403);
+        const input = await readJson(request);
+        await handleSaveEmergencyLock(request, response, admin, input);
+        statusCode = response.statusCode || 200;
+        return;
+      }
       if (url.pathname === '/api/admin/settings/services/email') {
         checkSameOrigin(request);
         const admin = await getSession(request);
@@ -7882,6 +7925,11 @@ async function handleRequest(request, response) {
         const user = await getSession(request);
         if (!user) throw httpError('login required', 401);
 
+        const emergencyLock = await emergencyLockService.getEmergencyLockSettings();
+        if (emergencyLock && emergencyLock.walletDebitOff) {
+          throw httpError(emergencyLock.reason || 'Wallet Debit is temporarily OFF under Emergency Lock.', 503);
+        }
+
         const input = await readJson(request);
         const bankAccountId = String(input.bankAccountId || '').trim();
         const amount = Number(input.amount);
@@ -8355,6 +8403,14 @@ async function handleRequest(request, response) {
 
         if (!username) throw httpError('Username or User ID is required.', 400);
         if (!['credit', 'debit'].includes(actionType)) throw httpError('Action type must be credit or debit.', 400);
+
+        const emergencyLock = await emergencyLockService.getEmergencyLockSettings();
+        if (emergencyLock && emergencyLock.manualWalletAdjustmentOff) {
+          throw httpError(emergencyLock.reason || 'Manual Wallet Adjustment is temporarily OFF under Emergency Lock.', 503);
+        }
+        if (actionType === 'debit' && emergencyLock && emergencyLock.walletDebitOff) {
+          throw httpError(emergencyLock.reason || 'Wallet Debit is temporarily OFF under Emergency Lock.', 503);
+        }
         if (!Number.isFinite(amount) || amount <= 0 || amount > 10000000) throw httpError('A valid positive amount is required (up to 1,00,00,000).', 400);
         const amountMinor = BigInt(Math.round(amount * 100));
 
@@ -8427,7 +8483,7 @@ async function handleRequest(request, response) {
 
           await client.query(
             "INSERT INTO admin_audit_logs (admin_user_id, action, target_type, target_id, details) VALUES ($1, $2, 'user_wallet', $3, $4)",
-            [admin.id, `manual_wallet_${actionType}`, targetUser.id, JSON.stringify({ amountMinor: amountMinor.toString(), remark, prevBal: currentBal.toString(), newBal: newBal.toString() })]
+            [admin.id, `manual_wallet_${actionType}`, targetUser.id, JSON.stringify({ amountMinor: amountMinor.toString(), remark, prevBal: prevBal.toString(), newBal: newBal.toString() })]
           );
 
           await client.query('COMMIT');
