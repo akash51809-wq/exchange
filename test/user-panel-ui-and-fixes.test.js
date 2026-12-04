@@ -2,6 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const { convertRupeesToWords } = require('../lib/amount-words');
 const { resolveLocation, resolveLocationAsync } = require('../lib/user-agent-parser');
@@ -9,6 +11,7 @@ const { getUserPanelMenu, renderUserNavigation, USER_PANEL_PAGES } = require('..
 const { addPanelChrome } = require('../lib/panel-chrome');
 
 const createUserWalletTopupPage = require('../pages/user-wallet-topup');
+const createUserFundOrderPage = require('../pages/user-fund-order');
 const createUserFundRedeemPage = require('../pages/user-fund-redeem');
 const createUserKycPage = require('../pages/user-kyc');
 const createUserIpLogPage = require('../pages/user-ip-log');
@@ -183,4 +186,40 @@ test('GeoIP Location Resolution - Never leaks stale profile city on public IPs a
     'cf-ipcountry': 'IN',
   });
   assert.equal(headerLoc, 'Prayagraj, Uttar Pradesh, India');
+});
+
+test('Fund Request Payment Modes: DB CHECK constraint, migration, and User Fund Order filter align with Topup UI', async () => {
+  const indexSource = fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8');
+  const expectedModes = ['NEFT', 'RTGS', 'IMPS', 'UPI', 'Cash in Bank', 'Bank Transfer', 'Cash Deposit'];
+
+  const createTableMatch = indexSource.match(/CREATE TABLE IF NOT EXISTS wallet_fund_requests[\s\S]*?payment_mode TEXT NOT NULL CHECK \(payment_mode IN \(([^)]+)\)\)/);
+  assert.ok(createTableMatch, 'wallet_fund_requests CREATE TABLE must define payment_mode CHECK constraint');
+  for (const mode of expectedModes) {
+    assert.ok(createTableMatch[1].includes(`'${mode}'`), `CREATE TABLE payment_mode CHECK must allow ${mode}`);
+  }
+
+  const alterConstraintMatch = indexSource.match(/ALTER TABLE wallet_fund_requests ADD CONSTRAINT wallet_fund_requests_payment_mode_check[\s\S]*?CHECK \(payment_mode IN \(([^)]+)\)\)/);
+  assert.ok(alterConstraintMatch, 'Migration must drop old constraint and add wallet_fund_requests_payment_mode_check');
+  for (const mode of expectedModes) {
+    assert.ok(alterConstraintMatch[1].includes(`'${mode}'`), `Migration payment_mode CHECK must allow ${mode}`);
+  }
+
+  assert.match(indexSource, /err\.code === '23505'/, 'createFundRequest must handle duplicate UTR unique collision gracefully without 500');
+
+  const { sendUserFundOrderPage } = createUserFundOrderPage({
+    db: noopDb,
+    formatMinorUnits: (m) => (Number(m || 0) / 100).toFixed(2),
+    fundFieldHash: () => 'hash',
+    decryptFundField: () => '12345',
+  });
+
+  for (const mode of ['NEFT', 'RTGS', 'IMPS', 'UPI', 'Cash in Bank']) {
+    let orderHtml = '';
+    await sendUserFundOrderPage(
+      { id: 'u-1', name: 'Test User', username: '9999999999', role: 'user' },
+      { writeHead() {}, end(c) { orderHtml = String(c); } },
+      new URLSearchParams({ mode }),
+    );
+    assert.match(orderHtml, new RegExp(`value="${mode}"`, 'i'), `Fund Order filter must include ${mode}`);
+  }
 });

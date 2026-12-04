@@ -414,7 +414,11 @@ module.exports = function createAdminWalletUpdatePage({
                   <label class="small font-weight-bold text-muted mb-1" for="filterMode">Mode</label>
                   <select class="form-control form-control-sm" id="filterMode" name="mode">
                     <option value="">All</option>
+                    <option value="NEFT"${modeFilter === 'NEFT' ? ' selected' : ''}>NEFT</option>
+                    <option value="RTGS"${modeFilter === 'RTGS' ? ' selected' : ''}>RTGS</option>
+                    <option value="IMPS"${modeFilter === 'IMPS' ? ' selected' : ''}>IMPS</option>
                     <option value="UPI"${modeFilter === 'UPI' ? ' selected' : ''}>UPI</option>
+                    <option value="Cash in Bank"${modeFilter === 'Cash in Bank' ? ' selected' : ''}>Cash in Bank</option>
                     <option value="Bank Transfer"${modeFilter === 'Bank Transfer' ? ' selected' : ''}>Bank</option>
                     <option value="Cash Deposit"${modeFilter === 'Cash Deposit' ? ' selected' : ''}>Cash</option>
                   </select>
