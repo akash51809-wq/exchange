@@ -883,5 +883,211 @@ describe('Buyer API Service & Seller Routing Safety Tests', () => {
     assert.strictEqual(responseBody.message, 'FAILED- Duplicate Reference Id');
     assert.strictEqual(responseBody.ref_id, 'dup_123');
   });
+
+  it('API Timeout & Retry Control: fetch UND_ERR_HEADERS_TIMEOUT runs statusCheck and keeps PENDING without retrying second seller', async (t) => {
+    const originalFetch = globalThis.fetch;
+    t.after(() => {
+      globalThis.fetch = originalFetch;
+    });
+
+    const calledUrls = [];
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      calledUrls.push(u);
+      if (u.includes('/recharge')) {
+        const err = new Error('fetch failed');
+        err.cause = { code: 'UND_ERR_HEADERS_TIMEOUT', message: 'Headers Timeout Error' };
+        throw err;
+      }
+      if (u.includes('/status')) {
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          text: async () => JSON.stringify({ status: 'PENDING', txn_id: 'SUP_P_1' }),
+        };
+      }
+      throw new Error('Unexpected URL: ' + u);
+    };
+
+    const service = createBuyerApiService({
+      db: { query: async () => ({ rows: [], rowCount: 0 }) },
+      decryptSellerApiConfig: () => ({
+        recharge: { url: 'https://8.8.8.8/recharge?txnid={TXNID}', requestType: 'GET' },
+        statusCheck: { url: 'https://8.8.8.8/status?txnid={TXNID}', requestType: 'GET' },
+      }),
+    });
+
+    const res = await service.forwardRechargeToSeller({
+      sellerApiRow: { id: 'sapi-1', name: 'Seller1', config_ciphertext: Buffer.from('cfg') },
+      rechargeData: { number: '9876543210', amount: '100.00', operatorCode: 'AT', refId: 'R1', txnid: 'TXN1', rechargeId: 'TXN1', circle: 'Delhi' },
+    });
+
+    assert.strictEqual(calledUrls.length, 2, 'Must call recharge once and statusCheck once');
+    assert.strictEqual(res.ok, true);
+    assert.strictEqual(res.status, 'PENDING');
+
+    // Verify waterfall loop does NOT hit second seller when first returns TIMEOUT/PENDING
+    const sellerHits = [];
+    const mockClient = {
+      query: async (sql) => {
+        if (sql.includes('INSERT INTO recharge_orders')) return { rows: [{ id: 'ord-idem-1', created_at: new Date() }], rowCount: 1 };
+        return { rows: [{ id: 'w-1', balance_minor: 50000n, buyer_balance_minor: 50000n, seller_balance_minor: 0n }], rowCount: 1 };
+      },
+      release: () => {},
+    };
+    const waterfallDb = {
+      connect: async () => mockClient,
+      query: async (sql) => {
+        if (sql.includes('SELECT u.id, u.username')) return { rows: [{ id: 'b-1', username: 'buyer1', status: 'active' }], rowCount: 1 };
+        if (sql.includes('FROM operator_definitions')) return { rows: [{ id: 'op-1', operator_name: 'Airtel', operator_code: 'AT', minimum_amount_minor: 1000n, maximum_amount_minor: 1000000n, stop_amounts_minor: [], operator_number_length: 10 }], rowCount: 1 };
+        if (sql.includes('FROM wallets')) return { rows: [{ id: 'w-1', balance_minor: 50000n, buyer_balance_minor: 50000n }], rowCount: 1 };
+        if (sql.includes('FROM buyer_margin_settings')) return { rows: [{ id: 'bm-1', commission_percent: '1.00', with_gst: false }], rowCount: 1 };
+        if (sql.includes('FROM seller_margin_settings')) {
+          return {
+            rows: [
+              { seller_margin_id: 'sm-1', user_id: 'seller-1', commission_percent: '2.00', seller_api_id: 'api-1', config_ciphertext: Buffer.from('x'), api_active: true },
+              { seller_margin_id: 'sm-2', user_id: 'seller-2', commission_percent: '1.50', seller_api_id: 'api-2', config_ciphertext: Buffer.from('y'), api_active: true },
+            ],
+            rowCount: 2,
+          };
+        }
+        if (sql.includes('INSERT INTO recharge_orders')) return { rows: [{ id: 'ord-to-1', created_at: new Date() }], rowCount: 1 };
+        return { rows: [], rowCount: 0 };
+      },
+    };
+
+    let outPayload = null;
+    const wfService = createBuyerApiService({
+      db: waterfallDb,
+      formatMinorUnits: () => '0.00',
+      encryptMobile: (m) => Buffer.from(m),
+      decryptMobile: (b) => String(b),
+      decryptSellerApiConfig: () => ({}),
+      decryptServiceConfig: () => ({ maxSellerRetryEnabled: true, maxSellerRetryCount: 3, stopSameNumberAmountEnabled: false }),
+      fetchOperatorLookup: async () => null,
+      sendJson: (_r, _c, p) => { outPayload = p; },
+      httpError: (msg, code = 400) => Object.assign(new Error(msg), { statusCode: code }),
+      forwardRechargeToSeller: async ({ sellerApiRow }) => {
+        sellerHits.push(sellerApiRow.user_id);
+        return { ok: false, status: 'TIMEOUT', rawStatus: 'TIMEOUT_PENDING', message: 'Timeout' };
+      },
+    });
+
+    await wfService.handleBuyerRecharge(
+      { method: 'GET', headers: {}, socket: { remoteAddress: '127.0.0.1' } },
+      {},
+      new URL('http://localhost/webservices/api/recharge?api_token=tok&number=9876543210&amount=100&operator=AT&ref_id=REF_TIMEOUT_STOP'),
+    );
+
+    assert.deepStrictEqual(sellerHits, ['seller-1'], 'Timeout must NOT retry to seller-2 without status check');
+    assert.strictEqual(outPayload?.status, 'PENDING');
+  });
+
+  it('Idempotency System: blocks concurrent in-flight duplicate ref_id before hitting wallet or seller', async () => {
+    let releaseFirst;
+    const firstGate = new Promise((r) => { releaseFirst = r; });
+    const responses = [];
+    let forwardCalls = 0;
+
+    const mockClient = {
+      query: async (sql) => {
+        if (sql.includes('INSERT INTO recharge_orders')) return { rows: [{ id: 'ord-idem-1', created_at: new Date() }], rowCount: 1 };
+        return { rows: [{ id: 'w-1', balance_minor: 50000n, buyer_balance_minor: 50000n, seller_balance_minor: 0n }], rowCount: 1 };
+      },
+      release: () => {},
+    };
+    const mockDb = {
+      connect: async () => mockClient,
+      query: async (sql) => {
+        if (sql.includes('SELECT u.id, u.username')) return { rows: [{ id: 'b-1', username: 'buyer1', status: 'active' }], rowCount: 1 };
+        if (sql.includes('FROM operator_definitions')) return { rows: [{ id: 'op-1', operator_name: 'Airtel', operator_code: 'AT', minimum_amount_minor: 1000n, maximum_amount_minor: 1000000n, stop_amounts_minor: [], operator_number_length: 10 }], rowCount: 1 };
+        if (sql.includes('FROM wallets')) return { rows: [{ id: 'w-1', balance_minor: 50000n, buyer_balance_minor: 50000n }], rowCount: 1 };
+        if (sql.includes('FROM buyer_margin_settings')) return { rows: [{ id: 'bm-1', commission_percent: '1.00', with_gst: false }], rowCount: 1 };
+        if (sql.includes('FROM seller_margin_settings')) {
+          return { rows: [{ seller_margin_id: 'sm-1', user_id: 'seller-1', commission_percent: '2.00', seller_api_id: 'api-1', config_ciphertext: Buffer.from('x'), api_active: true }], rowCount: 1 };
+        }
+        if (sql.includes('INSERT INTO recharge_orders')) return { rows: [{ id: 'ord-idem-1', created_at: new Date() }], rowCount: 1 };
+        return { rows: [], rowCount: 0 };
+      },
+    };
+
+    const service = createBuyerApiService({
+      db: mockDb,
+      formatMinorUnits: () => '0.00',
+      encryptMobile: (m) => Buffer.from(m),
+      decryptMobile: (b) => String(b),
+      decryptSellerApiConfig: () => ({}),
+      decryptServiceConfig: () => ({ stopSameNumberAmountEnabled: false }),
+      fetchOperatorLookup: async () => null,
+      sendJson: (_r, code, body) => { responses.push({ code, body }); },
+      httpError: (msg, code = 400) => Object.assign(new Error(msg), { statusCode: code }),
+      forwardRechargeToSeller: async () => {
+        forwardCalls++;
+        await firstGate;
+        return { ok: true, status: 'SUCCESS', operatorTxnId: 'OP1' };
+      },
+    });
+
+    const p1 = service.handleBuyerRecharge(
+      { method: 'GET', headers: {}, socket: { remoteAddress: '127.0.0.1' } },
+      {},
+      new URL('http://localhost/webservices/api/recharge?api_token=tok&number=9876543210&amount=100&operator=AT&ref_id=CONC_DUP_1'),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    const p2 = service.handleBuyerRecharge(
+      { method: 'GET', headers: {}, socket: { remoteAddress: '127.0.0.1' } },
+      {},
+      new URL('http://localhost/webservices/api/recharge?api_token=tok&number=9876543210&amount=100&operator=AT&ref_id=CONC_DUP_1'),
+    );
+    await p2;
+    releaseFirst();
+    await p1;
+
+    assert.strictEqual(forwardCalls, 1, 'Seller must only be called once for concurrent identical ref_id');
+    assert.ok(responses.some((r) => r.code === 400 && r.body?.errorcode === '109'), 'Second concurrent call must get 109 Duplicate Reference Id');
+    assert.ok(responses.some((r) => r.code === 200 && r.body?.status === 'SUCCESS'), 'First call must succeed');
+  });
+
+  it('Replay Attack Protection: rejects expired timestamp and duplicate nonce', async () => {
+    const responses = [];
+    const mockDb = {
+      query: async (sql) => {
+        if (sql.includes('SELECT u.id, u.username')) return { rows: [{ id: 'b-replay', username: 'buyer_r', status: 'active' }], rowCount: 1 };
+        return { rows: [], rowCount: 0 };
+      },
+    };
+
+    const service = createBuyerApiService({
+      db: mockDb,
+      sendJson: (_r, code, body) => { responses.push({ code, body }); },
+      httpError: (msg, code = 400) => Object.assign(new Error(msg), { statusCode: code }),
+    });
+
+    // 1. Expired timestamp (10 minutes old)
+    const oldTs = Math.floor((Date.now() - 10 * 60_000) / 1000);
+    await service.handleBuyerRecharge(
+      { method: 'GET', headers: {}, socket: { remoteAddress: '127.0.0.1' } },
+      {},
+      new URL(`http://localhost/webservices/api/recharge?api_token=tok&number=9876543210&amount=100&operator=AT&ref_id=R_OLD&timestamp=${oldTs}`),
+    );
+    assert.strictEqual(responses[0].code, 401);
+    assert.strictEqual(responses[0].body.errorcode, 'ERR_REPLAY_EXPIRED');
+
+    // 2. Duplicate nonce on second call
+    const freshTs = Date.now();
+    await service.handleBuyerRecharge(
+      { method: 'GET', headers: {}, socket: { remoteAddress: '127.0.0.1' } },
+      {},
+      new URL(`http://localhost/webservices/api/recharge?api_token=tok&number=9876543210&amount=100&operator=AT&ref_id=R_N1&timestamp=${freshTs}&nonce=unique_nonce_123`),
+    );
+    await service.handleBuyerRecharge(
+      { method: 'GET', headers: {}, socket: { remoteAddress: '127.0.0.1' } },
+      {},
+      new URL(`http://localhost/webservices/api/recharge?api_token=tok&number=9876543210&amount=100&operator=AT&ref_id=R_N2&timestamp=${freshTs}&nonce=unique_nonce_123`),
+    );
+    assert.strictEqual(responses[2].code, 409);
+    assert.strictEqual(responses[2].body.errorcode, 'ERR_REPLAY_DETECTED');
+  });
 });
 
