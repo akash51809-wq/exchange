@@ -38,11 +38,20 @@ module.exports = function createAdminRechargeReportPage({
 }) {
 
   function getTodayString() {
-    const d = new Date();
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
+    try {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date());
+    } catch {
+      const d = new Date();
+      const year = d.getFullYear();
+      const month = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${year}-${month}-${day}`;
+    }
   }
 
   function formatDateTime(isoString) {
@@ -1516,12 +1525,13 @@ module.exports = function createAdminRechargeReportPage({
       FROM recharge_orders r
       LEFT JOIN users u_buyer ON u_buyer.id = r.user_id
       LEFT JOIN users u_seller ON u_seller.id = ${FALLBACK_SELLER_UUID_EXPR}
+      WHERE (COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date
       ORDER BY COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) DESC, r.created_at DESC, r.id DESC
       LIMIT 50
     `;
     const result = await db.query(query);
 
-    // KPI Counters for today
+    // KPI Counters for today (IST)
     const statsRes = await db.query(`
       SELECT 
         COUNT(*) AS total_count,
@@ -1531,7 +1541,7 @@ module.exports = function createAdminRechargeReportPage({
         COUNT(*) FILTER (WHERE status IN ('pending', 'processing')) AS pending_count,
         COUNT(*) FILTER (WHERE status = 'failed') AS failed_count
       FROM recharge_orders
-      WHERE created_at >= (CURRENT_DATE::timestamp AT TIME ZONE 'Asia/Kolkata')
+      WHERE (COALESCE(request_received_at, created_at) AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date
     `);
     const stats = statsRes.rows[0] || {};
 
@@ -1699,6 +1709,7 @@ module.exports = function createAdminRechargeReportPage({
       FROM recharge_orders r
       LEFT JOIN users u_buyer ON u_buyer.id = r.user_id
       LEFT JOIN users u_seller ON u_seller.id = ${FALLBACK_SELLER_UUID_EXPR}
+      WHERE (COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date
       ORDER BY COALESCE(r.request_received_at, (r.response_payload->'inbound_request'->>'received_at')::timestamptz, r.created_at) DESC, r.created_at DESC, r.id DESC
       LIMIT 50
     `;
@@ -1713,7 +1724,7 @@ module.exports = function createAdminRechargeReportPage({
         COUNT(*) FILTER (WHERE status IN ('pending', 'processing')) AS pending_count,
         COUNT(*) FILTER (WHERE status = 'failed') AS failed_count
       FROM recharge_orders
-      WHERE created_at >= (CURRENT_DATE::timestamp AT TIME ZONE 'Asia/Kolkata')
+      WHERE (COALESCE(request_received_at, created_at) AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date
     `);
     const stats = statsRes.rows[0] || {};
 

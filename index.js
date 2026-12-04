@@ -809,6 +809,7 @@ const DATABASE_SCHEMA = `
     is_admin_approved BOOLEAN NOT NULL DEFAULT true,
     is_roffer TEXT NOT NULL DEFAULT 'all' CHECK (is_roffer IN ('all', 'roffer_only', 'no_roffer')),
     operator_code TEXT,
+    txn_per_minute INT CHECK (txn_per_minute IS NULL OR txn_per_minute > 0),
     limit_used_minor BIGINT NOT NULL DEFAULT 0 CHECK (limit_used_minor >= 0),
     deleted_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -819,6 +820,7 @@ const DATABASE_SCHEMA = `
       (amount_type = 'fixed' AND amount_min_minor IS NOT NULL AND amount_min_minor >= 0 AND amount_max_minor = amount_min_minor)
     )
   );
+  ALTER TABLE seller_margin_settings ADD COLUMN IF NOT EXISTS txn_per_minute INT;
   CREATE INDEX IF NOT EXISTS seller_margin_user_created_idx ON seller_margin_settings (user_id, created_at DESC) WHERE deleted_at IS NULL;
   CREATE INDEX IF NOT EXISTS seller_margin_user_active_idx ON seller_margin_settings (user_id, is_active) WHERE deleted_at IS NULL;
 

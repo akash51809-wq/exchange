@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const createUserIpLogPage = require('../pages/user-ip-log');
 const createAdminRechargeReportPage = require('../pages/admin-recharge-report');
 const createAdminUserLoginHistoryPage = require('../pages/admin-user-login-history');
+const createUserDashboardPage = require('../pages/user-dashboard');
 const createBuyerApiService = require('../lib/buyer-api-service');
 
 test('User IP Log Page - Component Rendering & Elements', async (t) => {
@@ -465,4 +466,54 @@ test('Buyer API Service - Records attempted seller_user_id and seller_api_id on 
   assert.ok(failedInsert.sql.includes('seller_api_id'), 'Failed insert SQL must include seller_api_id');
   assert.ok(failedInsert.params.includes('seller-uuid-1234'), 'Failed insert params must include attempted seller_user_id');
   assert.ok(failedInsert.params.includes('sapi-uuid-5678'), 'Failed insert params must include attempted seller_api_id');
+});
+
+test('Live Recharge Reports (Admin & User) - Filter strictly by current IST date', async () => {
+  const adminQueries = [];
+  const adminMockDb = {
+    query: async (sql) => {
+      adminQueries.push(sql);
+      return { rows: [], rowCount: 0 };
+    },
+  };
+
+  const { sendAdminLiveRechargeReportPage, handleGetLiveRechargeData } = createAdminRechargeReportPage({
+    db: adminMockDb,
+    formatMinorUnits: () => '0.00',
+    sendJson: () => {},
+    httpError: (msg, code) => Object.assign(new Error(msg), { statusCode: code }),
+  });
+
+  await sendAdminLiveRechargeReportPage(
+    { role: 'admin', username: 'admin' },
+    { writeHead() {}, end() {} },
+    new URLSearchParams(''),
+  );
+  await handleGetLiveRechargeData({}, {});
+
+  const liveRowQueries = adminQueries.filter((q) => q.includes('FROM recharge_orders r'));
+  assert.strictEqual(liveRowQueries.length, 2, 'Both Live Recharge Page and Live Data API must query recharge_orders r');
+  for (const q of liveRowQueries) {
+    assert.match(q, /AT TIME ZONE 'Asia\/Kolkata'\)::date = \(now\(\) AT TIME ZONE 'Asia\/Kolkata'\)::date/, 'Admin Live Recharge must filter strictly to current IST date');
+  }
+
+  const userQueries = [];
+  const userMockDb = {
+    query: async (sql) => {
+      userQueries.push(sql);
+      if (/website_settings/i.test(sql)) return { rows: [{ wallet_mode: 'single', website_name: 'Exchange' }], rowCount: 1 };
+      if (/wallets/i.test(sql)) return { rows: [{ balance_minor: 0n, buyer_balance_minor: 0n, seller_balance_minor: 0n }], rowCount: 1 };
+      return { rows: [], rowCount: 0 };
+    },
+  };
+
+  const { sendUserDashboard } = createUserDashboardPage({ db: userMockDb, adminUiRoot: '' });
+  await sendUserDashboard(
+    { id: 'u-1', username: '9999999999', name: 'Test User', role: 'user' },
+    { writeHead() {}, end() {} },
+  );
+
+  const recentLiveQuery = userQueries.find((q) => q.includes('txn_role'));
+  assert.ok(recentLiveQuery, 'User dashboard must query recent live transactions');
+  assert.match(recentLiveQuery, /AT TIME ZONE 'Asia\/Kolkata'\)::date = \(now\(\) AT TIME ZONE 'Asia\/Kolkata'\)::date/, 'User recent live transactions must filter strictly to current IST date');
 });
