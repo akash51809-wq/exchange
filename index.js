@@ -651,7 +651,7 @@ const DATABASE_SCHEMA = `
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
     bank_code TEXT NOT NULL CHECK (bank_code IN ('axis')),
-    payment_mode TEXT NOT NULL CHECK (payment_mode IN ('Bank Transfer', 'UPI', 'Cash Deposit')),
+    payment_mode TEXT NOT NULL CHECK (payment_mode IN ('NEFT', 'RTGS', 'IMPS', 'UPI', 'Cash in Bank', 'Bank Transfer', 'Cash Deposit')),
     wallet_type TEXT NOT NULL DEFAULT 'Prepaid' CHECK (wallet_type IN ('Prepaid')),
     proof_mime TEXT CHECK (proof_mime IN ('image/png', 'image/jpeg', 'image/webp', 'image/gif')),
     proof_data BYTEA,
@@ -693,6 +693,20 @@ const DATABASE_SCHEMA = `
   );
 
   ALTER TABLE wallet_fund_requests DROP CONSTRAINT IF EXISTS wallet_fund_requests_bank_code_check;
+  DO $$
+  DECLARE c_name TEXT;
+  BEGIN
+    FOR c_name IN
+      SELECT conname FROM pg_constraint
+      WHERE conrelid = 'wallet_fund_requests'::regclass
+        AND contype = 'c'
+        AND pg_get_constraintdef(oid) ILIKE '%payment_mode%'
+    LOOP
+      EXECUTE format('ALTER TABLE wallet_fund_requests DROP CONSTRAINT IF EXISTS %I', c_name);
+    END LOOP;
+  END $$;
+  ALTER TABLE wallet_fund_requests ADD CONSTRAINT wallet_fund_requests_payment_mode_check
+    CHECK (payment_mode IN ('NEFT', 'RTGS', 'IMPS', 'UPI', 'Cash in Bank', 'Bank Transfer', 'Cash Deposit'));
   ALTER TABLE wallet_fund_requests ADD COLUMN IF NOT EXISTS bank_account_id UUID REFERENCES admin_bank_accounts(id) ON DELETE SET NULL;
   ALTER TABLE wallet_fund_requests ADD COLUMN IF NOT EXISTS bank_name TEXT;
   ALTER TABLE wallet_fund_requests ADD COLUMN IF NOT EXISTS deposit_account TEXT;
@@ -2727,7 +2741,8 @@ async function createFundRequest(request, response) {
     throw httpError('Active bank details unavailable. Please contact administrator.', 400);
   }
   const paymentModes = ['NEFT', 'RTGS', 'IMPS', 'UPI', 'Cash in Bank', 'Bank Transfer', 'Cash Deposit'];
-  if (!paymentModes.includes(input.paymentMode)) throw httpError('Invalid payment mode selected.', 400);
+  const paymentMode = String(input.paymentMode || '').trim();
+  if (!paymentModes.includes(paymentMode)) throw httpError('Invalid payment mode selected.', 400);
   const walletType = String(input.walletType || 'Prepaid').trim() || 'Prepaid';
   if (walletType !== 'Prepaid') throw httpError('Currently only Prepaid wallet is supported.', 400);
   const accountInput = String(input.accountNumber || '').trim();
@@ -2767,19 +2782,27 @@ async function createFundRequest(request, response) {
     proofMime = input.proof.mime;
   }
 
-  const saved = await db.query(
-    `INSERT INTO wallet_fund_requests
-       (user_id, amount_minor, bank_code, bank_account_id, bank_name, deposit_account, payment_mode, wallet_type, proof_mime, proof_data,
-        source_account_ciphertext, source_account_hash, transaction_id_ciphertext, transaction_id_hash)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, 'Prepaid', $8, $9, $10, $11, $12, $13) RETURNING id, status, created_at`,
-    [
-      user.id, amountMinor.toString(), bankRow.bank_name.toLowerCase(), bankRow.id, bankRow.bank_name, bankRow.account_number, input.paymentMode, proofMime, proofData ? encryptFundProof(proofData) : null,
-      accountNumber ? encryptFundField(accountNumber, 'account') : null,
-      accountNumber ? fundFieldHash('account', accountNumber) : null,
-      transactionId ? encryptFundField(transactionId, 'transaction') : null,
-      transactionId ? fundFieldHash('transaction', transactionId) : null,
-    ],
-  );
+  let saved;
+  try {
+    saved = await db.query(
+      `INSERT INTO wallet_fund_requests
+         (user_id, amount_minor, bank_code, bank_account_id, bank_name, deposit_account, payment_mode, wallet_type, proof_mime, proof_data,
+          source_account_ciphertext, source_account_hash, transaction_id_ciphertext, transaction_id_hash)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'Prepaid', $8, $9, $10, $11, $12, $13) RETURNING id, status, created_at`,
+      [
+        user.id, amountMinor.toString(), String(bankRow.bank_name || 'bank').toLowerCase(), bankRow.id, bankRow.bank_name, bankRow.account_number, paymentMode, proofMime, proofData ? encryptFundProof(proofData) : null,
+        accountNumber ? encryptFundField(accountNumber, 'account') : null,
+        accountNumber ? fundFieldHash('account', accountNumber) : null,
+        transactionId ? encryptFundField(transactionId, 'transaction') : null,
+        transactionId ? fundFieldHash('transaction', transactionId) : null,
+      ],
+    );
+  } catch (err) {
+    if (err && err.code === '23505') {
+      throw httpError('This UTR / Transaction ID has already been used and cannot be submitted again.', 400);
+    }
+    throw err;
+  }
 
   const reqId = saved.rows[0].id;
   const formattedAmt = formatMinorUnits(amountMinor);
@@ -2788,12 +2811,23 @@ async function createFundRequest(request, response) {
   const adminUrl = `${requestProto}://${requestHost}/admin/payment/fund-request`;
 
   // 1) User confirmation notification (add_wallet_request_user)
-  try {
+  (async () => {
     let uMobile = '';
-    if (user.phone_ciphertext && typeof decryptMobile === 'function') {
+    let uEmail = user.email || '';
+    if ((!user.phone_ciphertext || !uEmail) && db) {
+      try {
+        const uRes = await db.query('SELECT email, phone_ciphertext FROM users WHERE id = $1', [user.id]);
+        if (uRes.rows && uRes.rows[0]) {
+          if (!uEmail) uEmail = uRes.rows[0].email || '';
+          if (uRes.rows[0].phone_ciphertext && typeof decryptMobile === 'function') {
+            try { uMobile = decryptMobile(uRes.rows[0].phone_ciphertext); } catch (_) {}
+          }
+        }
+      } catch (_) {}
+    } else if (user.phone_ciphertext && typeof decryptMobile === 'function') {
       try { uMobile = decryptMobile(user.phone_ciphertext); } catch (_) {}
     }
-    sendNotificationEvent({
+    await sendNotificationEvent({
       db,
       decryptServiceConfig,
       eventKey: 'add_wallet_request_user',
@@ -2806,9 +2840,11 @@ async function createFundRequest(request, response) {
         date_time: new Date().toLocaleString('en-IN'),
       },
       recipientMobile: uMobile || undefined,
-      recipientEmail: user.email || undefined,
-    }).catch(() => {});
-  } catch (_) {}
+      recipientEmail: uEmail || undefined,
+      userId: user.id,
+      userName: user.name || user.username,
+    });
+  })().catch(() => {});
 
   // 2) Admin alert notification (add_wallet_request_admin)
   try {
