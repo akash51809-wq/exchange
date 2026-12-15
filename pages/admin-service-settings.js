@@ -210,7 +210,7 @@ module.exports = function createAdminServiceSettingsPage({
       padding: 16px 18px;
     }
     .margin-diff-card {
-      max-width: 680px;
+      max-width: 780px;
     }
     .margin-diff-box {
       background: #f8fafc;
@@ -1903,23 +1903,42 @@ module.exports = function createAdminServiceSettingsPage({
                 <div class="settings-panel-body">
                   <form id="marginDiffForm">
                     <div class="row">
-                      <div class="col-sm-6 mb-3 mb-sm-0">
-                        <div class="margin-diff-box">
+                      <div class="col-md-6 mb-3 mb-md-0">
+                        <div class="margin-diff-box h-100">
                           <label for="p2aMarginDifferencePercent" class="font-weight-bold d-flex align-items-center mb-2">
                             <span class="badge badge-primary mr-2">P2A</span>
                             <span>P2A Margin Difference (%) <span class="text-danger">*</span></span>
                           </label>
-                          <div class="input-group input-group-sm">
+                          <div class="input-group input-group-sm mb-2">
                             <input type="number" step="0.01" min="0" max="100" id="p2aMarginDifferencePercent" class="form-control font-weight-bold font-monospace" value="0.10" required>
                             <div class="input-group-append">
                               <span class="input-group-text font-weight-bold">%</span>
                             </div>
                           </div>
+                          <div class="row pt-2 border-top mt-2">
+                            <div class="col-6">
+                              <label for="p2aSellerMarginPercent" class="small font-weight-bold text-muted mb-1">Seller Margin (%)</label>
+                              <div class="input-group input-group-sm">
+                                <input type="number" step="0.01" min="0" max="100" id="p2aSellerMarginPercent" class="form-control font-weight-bold font-monospace" placeholder="0.50">
+                                <div class="input-group-append"><span class="input-group-text">%</span></div>
+                              </div>
+                            </div>
+                            <div class="col-6">
+                              <label for="p2aBuyerMarginPercent" class="small font-weight-bold text-muted mb-1">Buyer Margin (%)</label>
+                              <div class="input-group input-group-sm">
+                                <input type="number" step="0.01" min="0" max="100" id="p2aBuyerMarginPercent" class="form-control font-weight-bold font-monospace text-success" placeholder="0.30" readonly style="background-color:#eef2ff;">
+                                <div class="input-group-append"><span class="input-group-text">%</span></div>
+                              </div>
+                            </div>
+                          </div>
+                          <div class="mt-2 pt-2 border-top small text-muted" style="font-size:11px;line-height:1.35;">
+                            <strong>P2A GST Lean Hold:</strong> Reverse 18% GST held in Lean Wallet on Redeem (Seller + 2% TDS, manual release) &amp; Billing (Buyer, release on Commission Invoice approval).
+                          </div>
                         </div>
                       </div>
 
-                      <div class="col-sm-6">
-                        <div class="margin-diff-box">
+                      <div class="col-md-6">
+                        <div class="margin-diff-box h-100">
                           <label for="p2pMarginDifferencePercent" class="font-weight-bold d-flex align-items-center mb-2">
                             <span class="badge badge-info mr-2">P2P</span>
                             <span>P2P Margin Difference (%) <span class="text-danger">*</span></span>
@@ -2920,12 +2939,17 @@ module.exports = function createAdminServiceSettingsPage({
           const fallbackPct = m.marginDifferencePercent !== undefined ? m.marginDifferencePercent : '0.10';
           const p2aEl = document.getElementById('p2aMarginDifferencePercent');
           const p2pEl = document.getElementById('p2pMarginDifferencePercent');
+          const p2aSellerEl = document.getElementById('p2aSellerMarginPercent');
           if (p2aEl) {
             p2aEl.value = m.p2aMarginDifferencePercent !== undefined ? m.p2aMarginDifferencePercent : fallbackPct;
           }
           if (p2pEl) {
             p2pEl.value = m.p2pMarginDifferencePercent !== undefined ? m.p2pMarginDifferencePercent : fallbackPct;
           }
+          if (p2aSellerEl && m.p2aSellerMarginPercent !== undefined && m.p2aSellerMarginPercent !== '') {
+            p2aSellerEl.value = m.p2aSellerMarginPercent;
+          }
+          if (typeof syncP2aBuyerMarginPreview === 'function') syncP2aBuyerMarginPreview();
         }
 
         // Populate Notifications & Display Media
@@ -3761,6 +3785,31 @@ module.exports = function createAdminServiceSettingsPage({
       });
     }
 
+    // Auto-calculate P2A Buyer Margin = Seller Margin - P2A Difference
+    function syncP2aBuyerMarginPreview() {
+      const diffEl = document.getElementById('p2aMarginDifferencePercent');
+      const sellerEl = document.getElementById('p2aSellerMarginPercent');
+      const buyerEl = document.getElementById('p2aBuyerMarginPercent');
+      if (!diffEl || !sellerEl || !buyerEl) return;
+      const rawSeller = sellerEl.value.trim();
+      if (rawSeller === '') {
+        buyerEl.value = '';
+        return;
+      }
+      const sellerVal = parseFloat(rawSeller);
+      const diffVal = parseFloat(diffEl.value.trim() || '0');
+      if (isNaN(sellerVal)) {
+        buyerEl.value = '';
+        return;
+      }
+      const effectiveDiff = isNaN(diffVal) ? 0 : Math.max(0, diffVal);
+      buyerEl.value = Math.max(0, sellerVal - effectiveDiff).toFixed(2);
+    }
+    const p2aDiffInputEl = document.getElementById('p2aMarginDifferencePercent');
+    const p2aSellerInputEl = document.getElementById('p2aSellerMarginPercent');
+    if (p2aDiffInputEl) p2aDiffInputEl.addEventListener('input', syncP2aBuyerMarginPreview);
+    if (p2aSellerInputEl) p2aSellerInputEl.addEventListener('input', syncP2aBuyerMarginPreview);
+
     // Save Margin Difference Form
     const marginDiffForm = document.getElementById('marginDiffForm');
     const marginDiffSaveBtn = document.getElementById('btnSaveMarginDiff');
@@ -3773,10 +3822,13 @@ module.exports = function createAdminServiceSettingsPage({
         marginDiffSaveBtn.innerHTML = '<i class="fa fa-spinner fa-spin mr-1"></i> Saving...';
         marginDiffSaveStatus.textContent = '';
 
+        syncP2aBuyerMarginPreview();
         const payload = {
           isEnabled: marginDiffSwitch ? marginDiffSwitch.checked : true,
           p2aMarginDifferencePercent: document.getElementById('p2aMarginDifferencePercent').value.trim(),
           p2pMarginDifferencePercent: document.getElementById('p2pMarginDifferencePercent').value.trim(),
+          p2aSellerMarginPercent: document.getElementById('p2aSellerMarginPercent') ? document.getElementById('p2aSellerMarginPercent').value.trim() : '',
+          p2aBuyerMarginPercent: document.getElementById('p2aBuyerMarginPercent') ? document.getElementById('p2aBuyerMarginPercent').value.trim() : '',
         };
 
         try {
@@ -4677,6 +4729,8 @@ module.exports = function createAdminServiceSettingsPage({
         isEnabled: true,
         p2aMarginDifferencePercent: '0.10',
         p2pMarginDifferencePercent: '0.10',
+        p2aSellerMarginPercent: '',
+        p2aBuyerMarginPercent: '',
         marginDifferencePercent: '0.10',
       };
     } else {
@@ -4684,6 +4738,8 @@ module.exports = function createAdminServiceSettingsPage({
       const fallback = md.marginDifferencePercent ?? md.percent ?? '0.10';
       md.p2aMarginDifferencePercent = md.p2aMarginDifferencePercent ?? md.p2aPercent ?? fallback;
       md.p2pMarginDifferencePercent = md.p2pMarginDifferencePercent ?? md.p2pPercent ?? fallback;
+      md.p2aSellerMarginPercent = md.p2aSellerMarginPercent ?? '';
+      md.p2aBuyerMarginPercent = md.p2aBuyerMarginPercent ?? '';
       md.marginDifferencePercent = md.marginDifferencePercent ?? md.p2aMarginDifferencePercent;
     }
     sendJson(response, 200, result);
@@ -4704,8 +4760,10 @@ module.exports = function createAdminServiceSettingsPage({
       complainAcceptUnit: input.complainAcceptUnit === 'minutes' ? 'minutes' : 'seconds',
       complainMaxAgeEnabled: Boolean(input.complainMaxAgeEnabled),
       complainMaxAgeDays: Math.max(1, parseInt(input.complainMaxAgeDays, 10) || 7),
-      disputeLienMultiplier: Math.max(1, parseFloat(input.disputeLienMultiplier) || 1.0),
-      disputeRefundLienMultiplier: Math.max(1, parseFloat(input.disputeLienMultiplier) || 1.0),
+      disputeLienMultiplier: Math.max(0.1, parseFloat(input.disputeLienMultiplier) || 1.0),
+      disputeRefundLienMultiplier: input.disputeRefundLienMultiplier !== undefined
+        ? Math.max(0, parseFloat(input.disputeRefundLienMultiplier) || 1.0)
+        : undefined,
       disputeRefundLienDays: Math.max(0, parseInt(input.disputeRefundLienDays, 10) || 7),
       notifyPendingTxnEnabled: Boolean(input.notifyPendingTxnEnabled),
       notifyPendingTxnMinutes: Math.max(1, parseInt(input.notifyPendingTxnMinutes, 10) || 15),
@@ -5565,10 +5623,24 @@ module.exports = function createAdminServiceSettingsPage({
       throw httpError('P2P margin difference percent must be a valid number between 0 and 100.', 400);
     }
 
+    const rawSeller = String(input.p2aSellerMarginPercent ?? '').trim();
+    let p2aSellerStr = '';
+    let p2aBuyerStr = '';
+    if (rawSeller !== '') {
+      const p2aSeller = parseFloat(rawSeller);
+      if (isNaN(p2aSeller) || p2aSeller < 0 || p2aSeller > 100) {
+        throw httpError('P2A Seller Margin percent must be a valid number between 0 and 100.', 400);
+      }
+      p2aSellerStr = p2aSeller.toFixed(2);
+      p2aBuyerStr = Math.max(0, p2aSeller - p2aPercent).toFixed(2);
+    }
+
     const config = {
       isEnabled,
       p2aMarginDifferencePercent: p2aPercent.toFixed(2),
       p2pMarginDifferencePercent: p2pPercent.toFixed(2),
+      p2aSellerMarginPercent: p2aSellerStr,
+      p2aBuyerMarginPercent: p2aBuyerStr,
       marginDifferencePercent: p2aPercent.toFixed(2),
     };
 

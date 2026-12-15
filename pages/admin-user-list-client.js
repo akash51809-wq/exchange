@@ -59,7 +59,8 @@
   document.querySelectorAll('[data-edit]').forEach((button) => button.addEventListener('click', () => {
     const user = JSON.parse(button.dataset.edit);
     selectedId = user.id;
-    open('Edit User', `<form id="editUserForm"><div class="user-modal-error" id="userModalError"></div><div class="user-modal-grid"><div><label>Name *</label><input name="name" class="form-control" required maxlength="80" value="${escape(user.name)}"></div><div><label>Mobile Number *</label><input name="mobile" class="form-control" required maxlength="14" value="${escape(user.mobile)}"></div><div><label>Email (optional)</label><input name="email" type="email" class="form-control" maxlength="254" value="${escape(user.email)}"></div><div><label>Parent User ID</label><input name="parentUser" class="form-control" maxlength="80" value="${escape(user.parentUser)}" placeholder="Username or ID; blank to remove"><small class="text-muted">Parent must be an active user. Current: ${escape(user.parentName || 'None')}</small></div><div class="wide"><label>Address</label><textarea name="address" class="form-control" maxlength="300" rows="3" placeholder="User address">${escape(user.address)}</textarea></div><div class="user-modal-actions wide"><button type="button" class="btn btn-outline-secondary" data-close>Cancel</button><button class="user-save">Save Changes</button></div></div></form>`);
+    const gstType = user.gstType === 'P2A' || user.gstType === 'P2P' ? user.gstType : '';
+    open('Edit User', `<form id="editUserForm"><div class="user-modal-error" id="userModalError"></div><div class="user-modal-grid"><div><label>Name *</label><input name="name" class="form-control" required maxlength="80" value="${escape(user.name)}"></div><div><label>Mobile Number *</label><input name="mobile" class="form-control" required maxlength="14" value="${escape(user.mobile)}"></div><div><label>Email (optional)</label><input name="email" type="email" class="form-control" maxlength="254" value="${escape(user.email)}"></div><div><label>Parent User ID</label><input name="parentUser" class="form-control" maxlength="80" value="${escape(user.parentUser)}" placeholder="Username or ID; blank to remove"><small class="text-muted">Parent must be an active user. Current: ${escape(user.parentName || 'None')}</small></div><div><label>GST Type (P2A / P2P)</label><select name="gstType" class="form-control"><option value=""${gstType === '' ? ' selected' : ''}>Not Set (Let user choose)</option><option value="P2A"${gstType === 'P2A' ? ' selected' : ''}>P2A (Principal to Agent)</option><option value="P2P"${gstType === 'P2P' ? ' selected' : ''}>P2P (Principal to Principal)</option></select></div><div class="wide"><label>Address</label><textarea name="address" class="form-control" maxlength="300" rows="3" placeholder="User address">${escape(user.address)}</textarea></div><div class="user-modal-actions wide"><button type="button" class="btn btn-outline-secondary" data-close>Cancel</button><button class="user-save">Save Changes</button></div></div></form>`);
     body.querySelector('#editUserForm').addEventListener('submit', async (event) => {
       event.preventDefault();
       const form = event.currentTarget;
@@ -69,6 +70,7 @@
           mobile: form.elements.namedItem('mobile').value,
           email: form.elements.namedItem('email').value,
           parentUser: form.elements.namedItem('parentUser').value,
+          gstType: form.elements.namedItem('gstType').value,
           address: form.elements.namedItem('address').value,
         });
         window.location.reload();

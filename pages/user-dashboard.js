@@ -882,18 +882,18 @@ module.exports = function createPageModule({ db, adminUiRoot }) {
               <i class="fa fa-lock wallet-card-watermark"></i>
               <div class="d-flex justify-content-between align-items-center mb-1">
                 ${activeLienMinor > 0n
-                  ? `<span class="badge badge-danger font-weight-bold text-uppercase px-2 py-1"><i class="fa fa-shield-alt mr-1"></i> Active Dispute Lien</span>`
+                  ? `<span class="badge badge-danger font-weight-bold text-uppercase px-2 py-1"><i class="fa fa-shield-alt mr-1"></i> Active Lean Hold</span>`
                   : `<span class="badge badge-success font-weight-bold text-uppercase px-2 py-1"><i class="fa fa-check mr-1"></i> 100% Clear</span>`
                 }
-                <span class="small text-muted font-weight-bold">Security Hold</span>
+                <span class="small text-muted font-weight-bold">Security &amp; GST Hold</span>
               </div>
               <div class="small text-uppercase font-weight-bold text-muted" style="letter-spacing: 0.5px;">
-                Lean Balance (Lien Hold)
+                Lean Wallet
               </div>
               <div class="wallet-amount-lg text-dark">₹${activeLien}</div>
               <div class="d-flex justify-content-between align-items-center mt-2 pt-1 border-top">
-                <small class="text-muted">${activeLienMinor > 0n ? 'Frozen for active complaints' : 'Zero lien hold on account'}</small>
-                <a href="/seller/sales-dispute" class="small text-danger font-weight-bold">Dispute List</a>
+                <small class="text-muted">${activeLienMinor > 0n ? 'Complaints, Refund &amp; P2A GST Hold' : 'Zero hold on account'}</small>
+                <a href="/wallet/lean" class="small text-danger font-weight-bold">Lean Ledger &rarr;</a>
               </div>
             </div>
           </div>

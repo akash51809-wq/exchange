@@ -202,6 +202,34 @@
 										</div>
 										<input id="signup-country" type="hidden" value="India">
 
+										<!-- 7. GST Type (P2A / P2P) -->
+										<div class="field-card">
+											<label class="d-block mb-2">
+												<i class="fa fa-tags text-primary mr-1"></i> Account / GST Type *
+											</label>
+											<div class="row">
+												<div class="col-6 pr-1">
+													<label class="d-flex align-items-center p-2 mb-0 border rounded bg-white" style="cursor:pointer;">
+														<input type="radio" name="signup-gst-type" id="signup-gst-p2a" value="P2A" class="mr-2" required>
+														<div>
+															<span class="badge badge-primary">P2A</span>
+															<div class="small text-muted" style="font-size:11px;">Principal to Agent</div>
+														</div>
+													</label>
+												</div>
+												<div class="col-6 pl-1">
+													<label class="d-flex align-items-center p-2 mb-0 border rounded bg-white" style="cursor:pointer;">
+														<input type="radio" name="signup-gst-type" id="signup-gst-p2p" value="P2P" class="mr-2" required>
+														<div>
+															<span class="badge badge-info">P2P</span>
+															<div class="small text-muted" style="font-size:11px;">Principal to Principal</div>
+														</div>
+													</label>
+												</div>
+											</div>
+											<small class="text-muted d-block mt-1"><i class="fa fa-lock mr-1"></i> Your margins &amp; stock routing will run exclusively under the selected type.</small>
+										</div>
+
 										<div class="col-12 mt-4 px-0">
 											<button id="btn-submit-signup" type="submit" class="btn btn-lg btn-primary btn-block font-weight-bold shadow-sm">
 												<i class="fa fa-user-plus mr-1"></i> Verify &amp; Register Account
@@ -223,6 +251,10 @@
 											<div class="d-flex justify-content-between align-items-center mb-2 pb-2 border-bottom">
 												<span class="text-muted font-weight-bold">Company Name:</span>
 												<span id="created-company-name" class="font-weight-bold text-dark fs-15"></span>
+											</div>
+											<div class="d-flex justify-content-between align-items-center mb-2 pb-2 border-bottom">
+												<span class="text-muted font-weight-bold">GST Type:</span>
+												<span id="created-gst-type" class="badge badge-info px-3 py-1 font-weight-bold"></span>
 											</div>
 											<div class="d-flex justify-content-between align-items-center mb-2 pb-2 border-bottom">
 												<span class="text-muted font-weight-bold">User ID (Mobile):</span>

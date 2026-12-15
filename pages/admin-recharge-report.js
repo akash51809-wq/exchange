@@ -9,6 +9,8 @@ const {
   holdDisputeLien,
   releaseDisputeLien,
   applyDisputeRefundPenalty,
+  holdP2aBuyerBillingGst,
+  releaseOrderP2aBuyerGstHold,
 } = require('../lib/wallet-helper');
 const { assertSafePublicUrl } = require('../lib/ssrf-filter');
 
@@ -33,6 +35,7 @@ module.exports = function createAdminRechargeReportPage({
   db,
   formatMinorUnits,
   decryptMobile,
+  decryptServiceConfig,
   sendJson,
   httpError,
 }) {
@@ -1975,6 +1978,11 @@ module.exports = function createAdminRechargeReportPage({
           reason,
         }).catch(() => {});
       }
+      await releaseOrderP2aBuyerGstHold(client, {
+        orderId: order.id,
+        releasedBy: admin.id,
+        reason,
+      }).catch(() => {});
 
       await client.query('COMMIT');
       if (order.seller_api_id) {
@@ -2125,7 +2133,21 @@ module.exports = function createAdminRechargeReportPage({
         [finalOpeId || '', JSON.stringify(updatedPayload), order.id],
       );
 
-      await releaseDisputeLien(client, order.id).catch(() => {});
+      await releaseDisputeLien(client, { orderId: order.id }).catch(() => {});
+      if (order.status !== 'successful') {
+        const bUserRes = await client.query('SELECT gst_type, state FROM users WHERE id = $1', [order.user_id]).catch(() => ({ rows: [] }));
+        const bUser = bUserRes.rows[0] || {};
+        if ((order.gst_type || bUser.gst_type) === 'P2A') {
+          await holdP2aBuyerBillingGst(client, {
+            userId: order.user_id,
+            orderId: order.id,
+            billingAmountMinor: order.amount_minor,
+            createdAt: order.created_at,
+            decryptServiceConfig,
+            userState: bUser.state || '',
+          }).catch(() => {});
+        }
+      }
       await client.query('COMMIT');
 
       sendJson(response, 200, { ok: true, message: 'Pending transaction settled as SUCCESS and balances updated.' });

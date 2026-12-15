@@ -98,7 +98,7 @@ module.exports = function createAdminAllBuyerMarginPage({ db, formatMinorUnits, 
              o.operator_name, o.service_type, o.operator_code as admin_op_code,
              m.circle_name, m.amount_type, m.amount_min_minor, m.amount_max_minor,
              m.commission_percent, m.limit_minor, m.limit_used_minor, m.limit_type,
-             m.with_gst, m.is_active, m.is_roffer, m.operator_code, m.created_at, m.updated_at
+             m.with_gst, COALESCE(m.gst_type, u.gst_type) AS gst_type, m.is_active, m.is_roffer, m.operator_code, m.created_at, m.updated_at
       FROM buyer_margin_settings m
       JOIN users u ON u.id = m.user_id
       JOIN operator_definitions o ON o.id = m.operator_id
@@ -132,6 +132,7 @@ module.exports = function createAdminAllBuyerMarginPage({ db, formatMinorUnits, 
       'Limit Amount (INR)',
       'Limit Used (INR)',
       'Limit Type',
+      'GST Type',
       'GST Included',
       'R-Offer',
       'Status',
@@ -168,6 +169,7 @@ module.exports = function createAdminAllBuyerMarginPage({ db, formatMinorUnits, 
         `"${formatMinorUnits(row.limit_minor || 0)}"`,
         `"${formatMinorUnits(row.limit_used_minor || 0)}"`,
         `"${row.limit_type || 'daily'}"`,
+        `"${row.gst_type || 'Not Set'}"`,
         `"${row.with_gst ? 'Yes' : 'No'}"`,
         `"${row.is_roffer || 'all'}"`,
         `"${row.is_active ? 'Active' : 'Inactive'}"`,
@@ -197,7 +199,7 @@ module.exports = function createAdminAllBuyerMarginPage({ db, formatMinorUnits, 
              o.id as operator_id, o.operator_name, o.service_type, o.operator_code as admin_op_code,
              m.circle_name, m.amount_type, m.amount_min_minor, m.amount_max_minor,
              m.commission_percent, m.limit_minor, m.limit_used_minor, m.limit_type,
-             m.with_gst, m.is_active, m.is_roffer, m.operator_code, m.created_at, m.updated_at
+             m.with_gst, COALESCE(m.gst_type, u.gst_type) AS gst_type, m.is_active, m.is_roffer, m.operator_code, m.created_at, m.updated_at
       FROM buyer_margin_settings m
       JOIN users u ON u.id = m.user_id
       JOIN operator_definitions o ON o.id = m.operator_id
@@ -270,7 +272,7 @@ module.exports = function createAdminAllBuyerMarginPage({ db, formatMinorUnits, 
           </td>
           <td>
             <div class="small">R-Offer: <span class="badge badge-light border">${escapeHtml(row.is_roffer || 'all')}</span></div>
-            <div class="small text-muted">GST: ${row.with_gst ? '<span class="text-success font-weight-bold">Yes</span>' : 'No'}</div>
+            <div class="small text-muted">GST Type: <span class="badge ${row.gst_type === 'P2A' ? 'badge-primary' : (row.gst_type === 'P2P' ? 'badge-info' : 'badge-warning')}">${escapeHtml(row.gst_type || 'Not Set')}</span></div>
           </td>
           <td class="text-center">
             ${activeBadge}

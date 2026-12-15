@@ -18,6 +18,7 @@ const ADMIN_PANEL_MENU = [
     { label: 'List of Wallet Update', path: '/admin/payment/wallet-update' },
     { label: 'List of Wallet Redeem', path: '/admin/payment/wallet-redeem' },
     { label: 'List of Wallet Exchange', path: '/admin/payment/wallet-exchange' },
+    { label: 'Lean Wallet Holds', path: '/admin/payment/lean-wallet' },
   ] },
   { label: 'Accounts', path: '#', icon: 'fa fa-book', items: [
     { label: 'Buyer Daybook', path: '/admin/reports/buyer-daybook' },

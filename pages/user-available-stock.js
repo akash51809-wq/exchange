@@ -14,13 +14,20 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 
 module.exports = function createUserAvailableStockPage({ db, formatMinorUnits, decryptServiceConfig, getSession, httpError }) {
   
-  async function getAdminMarginDifference() {
+  async function getAdminMarginDifference(gstType) {
     try {
-      const row = await db.query("SELECT config_ciphertext FROM admin_service_settings WHERE service_key = 'margin_difference'");
-      if (row.rowCount > 0 && decryptServiceConfig) {
-        const config = decryptServiceConfig(row.rows[0].config_ciphertext);
-        const val = parseFloat(config.marginDifferencePercent ?? config.percent ?? '0.10');
-        return isNaN(val) ? 0.10 : Math.max(0, val);
+      const row = await db.query("SELECT is_enabled, config_ciphertext FROM admin_service_settings WHERE service_key = 'margin_difference'");
+      if (row.rowCount > 0) {
+        if (row.rows[0].is_enabled === false) return 0;
+        if (decryptServiceConfig && row.rows[0].config_ciphertext) {
+          const config = decryptServiceConfig(row.rows[0].config_ciphertext);
+          const fallback = config.marginDifferencePercent ?? config.percent ?? '0.10';
+          const rawVal = gstType === 'P2P'
+            ? (config.p2pMarginDifferencePercent ?? config.p2pPercent ?? fallback)
+            : (config.p2aMarginDifferencePercent ?? config.p2aPercent ?? fallback);
+          const val = parseFloat(rawVal);
+          return isNaN(val) ? 0.10 : Math.max(0, val);
+        }
       }
     } catch (err) {
       console.error('[Available Stock] Error fetching admin margin difference:', err);
@@ -31,6 +38,10 @@ module.exports = function createUserAvailableStockPage({ db, formatMinorUnits, d
   async function sendUserAvailableStockPage(user, response, searchParams) {
     const navigation = renderUserNavigation().replace('horizontal-mainwrapper container clearfix', 'horizontal-mainwrapper container-fluid px-2 clearfix');
     
+    const userRes = await db.query('SELECT gst_type FROM users WHERE id = $1 AND deleted_at IS NULL', [user.id]);
+    const rawUserGst = userRes.rows[0]?.gst_type;
+    const userGstType = rawUserGst === 'P2A' || rawUserGst === 'P2P' ? rawUserGst : null;
+
     const filters = {
       service: String(searchParams.get('service') || '').trim(),
       operatorId: String(searchParams.get('operatorId') || '').trim(),
@@ -40,7 +51,7 @@ module.exports = function createUserAvailableStockPage({ db, formatMinorUnits, d
       search: String(searchParams.get('search') || '').trim().slice(0, 80),
     };
 
-    const marginDiff = await getAdminMarginDifference();
+    const marginDiff = await getAdminMarginDifference(userGstType);
 
     const operators = await db.query("SELECT id, operator_name, service_type, operator_code FROM operator_definitions WHERE status='active' AND deleted_at IS NULL ORDER BY service_type, operator_name");
     const services = [...new Set(operators.rows.map((row) => row.service_type))];
@@ -50,6 +61,7 @@ module.exports = function createUserAvailableStockPage({ db, formatMinorUnits, d
       'm.deleted_at IS NULL',
       'm.is_active = true',
       'm.is_admin_approved = true',
+      'u.deleted_at IS NULL',
       '(m.limit_type = \'unlimited\' OR m.limit_minor IS NULL OR m.limit_minor = 0 OR COALESCE(m.limit_used_minor, 0) < m.limit_minor)',
       `EXISTS (
         SELECT 1 FROM seller_api_settings s
@@ -63,6 +75,12 @@ module.exports = function createUserAvailableStockPage({ db, formatMinorUnits, d
     const values = [];
     const add = (value) => { values.push(value); return `$${values.length}`; };
 
+    if (userGstType) {
+      conditions.push(`COALESCE(m.gst_type, u.gst_type) = ${add(userGstType)}`);
+    } else {
+      conditions.push('1 = 0');
+    }
+
     if (filters.service && services.includes(filters.service)) {
       conditions.push(`o.service_type = ${add(filters.service)}`);
     }
@@ -71,11 +89,6 @@ module.exports = function createUserAvailableStockPage({ db, formatMinorUnits, d
     }
     if (filters.circle && filters.circle !== 'All' && CIRCLES.includes(filters.circle)) {
       conditions.push(`m.circle_name IN (${add(filters.circle)}, 'All')`);
-    }
-    if (filters.gstType === 'with_gst') {
-      conditions.push(`m.with_gst = true`);
-    } else if (filters.gstType === 'without_gst') {
-      conditions.push(`m.with_gst = false`);
     }
 
     if (filters.routeType === 'roffer' || filters.routeType === 'roffer_only') {
@@ -97,9 +110,10 @@ module.exports = function createUserAvailableStockPage({ db, formatMinorUnits, d
       SELECT m.id, m.user_id, m.operator_id, o.operator_name, o.service_type, o.operator_code AS admin_operator_code,
              m.circle_name, m.amount_type, m.amount_min_minor, m.amount_max_minor,
              m.commission_percent, m.required_min_roffer_minor, m.limit_minor,
-             m.limit_used_minor, m.limit_type, m.with_gst, m.is_active,
-             m.is_admin_approved, m.is_roffer, m.operator_code, m.created_at
+             m.limit_used_minor, m.limit_type, m.with_gst, COALESCE(m.gst_type, u.gst_type) AS gst_type,
+             m.is_active, m.is_admin_approved, m.is_roffer, m.operator_code, m.created_at
       FROM seller_margin_settings m
+      JOIN users u ON u.id = m.user_id
       JOIN operator_definitions o ON o.id = m.operator_id
       WHERE ${conditions.join(' AND ')}
       ORDER BY (CAST(m.commission_percent AS NUMERIC) - ${marginDiff}) DESC, m.created_at DESC
@@ -172,7 +186,7 @@ module.exports = function createUserAvailableStockPage({ db, formatMinorUnits, d
           <td><span class="stock-circle-badge">${escapeHtml(row.circle_name)}</span></td>
           <td class="text-center">0</td>
           <td class="text-center text-success font-weight-bold">100.0000%</td>
-          <td class="text-center"><span class="badge ${row.with_gst ? 'badge-primary' : 'badge-light'}">${row.with_gst ? 'With GST' : 'No GST'}</span></td>
+          <td class="text-center"><span class="badge ${row.gst_type === 'P2A' ? 'badge-primary' : (row.gst_type === 'P2P' ? 'badge-info' : 'badge-secondary')}">${escapeHtml(row.gst_type || 'N/A')}</span></td>
           <td class="text-center"><span class="stock-amount-badge">${amount}</span></td>
           <td class="text-right font-weight-bold text-dark">${availableLimitFormatted}</td>
           <td class="text-center"><span class="badge badge-info">${escapeHtml(commTypeLabel)}</span></td>
@@ -473,10 +487,8 @@ module.exports = function createUserAvailableStockPage({ db, formatMinorUnits, d
 
               <div class="stock-filter-group">
                 <label for="filterGstType">GST Type</label>
-                <select name="gstType" id="filterGstType" class="stock-filter-select">
-                  <option value="">:: ALL ::</option>
-                  <option value="with_gst"${selected(filters.gstType, 'with_gst')}>With GST</option>
-                  <option value="without_gst"${selected(filters.gstType, 'without_gst')}>Without GST</option>
+                <select name="gstType" id="filterGstType" class="stock-filter-select" disabled style="background:#e2e8f0;cursor:not-allowed;" title="Locked to your account GST setting">
+                  <option value="${escapeHtml(userGstType || '')}" selected>${escapeHtml(userGstType || 'Not Set')}</option>
                 </select>
               </div>
 
@@ -502,11 +514,17 @@ module.exports = function createUserAvailableStockPage({ db, formatMinorUnits, d
           </div>
 
           <!-- Info Banner -->
+          ${!userGstType ? `
+            <div class="alert alert-warning d-flex justify-content-between align-items-center mb-3">
+              <span><i class="fa fa-exclamation-triangle mr-1"></i> <strong>GST Type (P2A / P2P) not selected:</strong> Please choose P2A or P2P in User Setting to view available stock.</span>
+              <a href="/user/setting" class="btn btn-sm btn-primary font-weight-bold">Go to Setting</a>
+            </div>
+          ` : ''}
           <div class="stock-info-banner">
             <div>
               <i class="fa fa-info-circle mr-1"></i>
-              Showing available stocks sorted by <strong>Highest Margin</strong>.
-              Rates are displayed after applying <strong>Admin Margin Difference (${marginDiff.toFixed(2)}% deduction)</strong>.
+              Showing <strong>${escapeHtml(userGstType || 'Unconfigured')}</strong> available stocks sorted by <strong>Highest Margin</strong>.
+              Rates are displayed after applying <strong>${escapeHtml(userGstType || '')} Admin Margin Difference (${marginDiff.toFixed(2)}% deduction)</strong>.
             </div>
             <div class="stock-legend">
               <span class="stock-legend-item">
