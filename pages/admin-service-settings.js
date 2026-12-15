@@ -102,24 +102,24 @@ module.exports = function createAdminServiceSettingsPage({
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     }
     .settings-page {
-      padding: 16px 20px 40px;
+      padding: 12px 16px 28px;
     }
     .settings-titlebar {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 20px;
+      margin-bottom: 14px;
     }
     .settings-titlebar h3 {
-      font-size: 20px;
+      font-size: 18px;
       font-weight: 700;
       color: #1e3a8a;
       margin: 0;
     }
     .settings-titlebar p {
       color: #64748b;
-      margin: 4px 0 0;
-      font-size: 13px;
+      margin: 2px 0 0;
+      font-size: 12.5px;
     }
 
     /* Multi-Button Settings Selector */
@@ -127,26 +127,26 @@ module.exports = function createAdminServiceSettingsPage({
       background: #ffffff;
       border: 1px solid #e2e8f0;
       border-radius: 8px;
-      padding: 12px 16px;
-      margin-bottom: 20px;
-      box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.04);
     }
     .settings-btn-group {
       display: flex;
       flex-wrap: wrap;
-      gap: 10px;
+      gap: 8px;
     }
     .settings-tab-btn {
       border: 1px solid #cbd5e1;
       background: #f8fafc;
       color: #334155;
-      padding: 8px 16px;
+      padding: 6px 13px;
       border-radius: 6px;
       font-weight: 600;
-      font-size: 13px;
+      font-size: 12.5px;
       display: inline-flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
       cursor: pointer;
       transition: all 0.2s;
     }
@@ -185,21 +185,21 @@ module.exports = function createAdminServiceSettingsPage({
       background: #ffffff;
       border: 1px solid #e2e8f0;
       border-radius: 8px;
-      box-shadow: 0 1px 4px rgba(0,0,0,0.05);
-      margin-bottom: 24px;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.04);
+      margin-bottom: 18px;
       overflow: hidden;
     }
     .settings-panel-header {
       background: #f8fafc;
       border-bottom: 1px solid #e2e8f0;
-      padding: 14px 20px;
+      padding: 12px 18px;
       display: flex;
       justify-content: space-between;
       align-items: center;
     }
     .settings-panel-header h5 {
       margin: 0;
-      font-size: 15px;
+      font-size: 14.5px;
       font-weight: 700;
       color: #0f172a;
       display: flex;
@@ -207,7 +207,20 @@ module.exports = function createAdminServiceSettingsPage({
       gap: 8px;
     }
     .settings-panel-body {
-      padding: 20px;
+      padding: 16px 18px;
+    }
+    .margin-diff-card {
+      max-width: 680px;
+    }
+    .margin-diff-box {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      padding: 12px 14px;
+    }
+    .margin-diff-box label {
+      font-size: 13px;
+      color: #1e293b;
     }
 
     /* Switch toggle */
@@ -493,7 +506,7 @@ module.exports = function createAdminServiceSettingsPage({
             <div class="settings-titlebar">
               <div>
                 <h3><i class="fa fa-cogs mr-1"></i> System &amp; Service Settings</h3>
-                <p>Configure General Settings, Email (Gmail SMTP), WhatsApp Gateway, Plan API (planapi.in / HLR Lookup), and communication channels.</p>
+                <p>Manage system rules, margin difference, gateways, and notifications.</p>
               </div>
             </div>
 
@@ -1879,54 +1892,55 @@ module.exports = function createAdminServiceSettingsPage({
             <!-- 4. MARGIN DIFFERENCE CONFIGURATION TAB -->
             <!-- ========================================== -->
             <div class="tab-pane" id="tabMarginDiff">
-              <div class="settings-panel-card">
+              <div class="settings-panel-card margin-diff-card">
                 <div class="settings-panel-header">
-                  <h5><i class="fa fa-percent text-success"></i> Margin Difference Configuration</h5>
+                  <h5><i class="fa fa-percent text-success"></i> Margin Difference</h5>
                   <div class="custom-control custom-switch custom-switch-lg">
                     <input type="checkbox" class="custom-control-input" id="marginDiffEnabled" checked>
-                    <label class="custom-control-label" for="marginDiffEnabled" id="marginDiffEnabledLabel">Margin Difference Active</label>
+                    <label class="custom-control-label" for="marginDiffEnabled" id="marginDiffEnabledLabel" style="color:#16a34a;">Active</label>
                   </div>
                 </div>
                 <div class="settings-panel-body">
-                  
-                  <div class="help-callout">
-                    <strong><i class="fa fa-info-circle"></i> Margin Difference Business Rule:</strong>
-                    <p class="mb-1">
-                      Available Stock me Buyer ko Seller dwara set kiye gaye commission se yeh <strong>Margin Difference</strong> kam hokar show hota hai aur Buyer ke recharge par yeh rate lagta hai.
-                    </p>
-                    <p class="mb-0 small text-muted">
-                      <em>Example:</em> Agar Seller ne commission <strong>4.00%</strong> set kiya hai aur yahan Margin Difference <strong>0.10%</strong> set hai, toh Available Stock me Buyer ko <strong>3.90%</strong> show hoga aur transaction 3.90% margin par process hoga.
-                    </p>
-                  </div>
-
                   <form id="marginDiffForm">
                     <div class="row">
-                      <div class="col-md-6 form-group">
-                        <label for="marginDifferencePercent" class="font-weight-bold">Margin Difference Percent (%) *</label>
-                        <div class="input-group">
-                          <input type="number" step="0.01" min="0" max="100" id="marginDifferencePercent" class="form-control font-weight-bold font-monospace" value="0.10" required>
-                          <div class="input-group-append">
-                            <span class="input-group-text font-weight-bold">%</span>
+                      <div class="col-sm-6 mb-3 mb-sm-0">
+                        <div class="margin-diff-box">
+                          <label for="p2aMarginDifferencePercent" class="font-weight-bold d-flex align-items-center mb-2">
+                            <span class="badge badge-primary mr-2">P2A</span>
+                            <span>P2A Margin Difference (%) <span class="text-danger">*</span></span>
+                          </label>
+                          <div class="input-group input-group-sm">
+                            <input type="number" step="0.01" min="0" max="100" id="p2aMarginDifferencePercent" class="form-control font-weight-bold font-monospace" value="0.10" required>
+                            <div class="input-group-append">
+                              <span class="input-group-text font-weight-bold">%</span>
+                            </div>
                           </div>
                         </div>
-                        <small class="form-text text-muted">Deducted from Seller's Commission when displaying Available Stock and processing Buyer recharges.</small>
                       </div>
 
-                      <div class="col-md-6 form-group">
-                        <label for="marginDiffDescription" class="font-weight-bold">Description / System Note</label>
-                        <input type="text" id="marginDiffDescription" class="form-control" value="System margin difference deduction (Seller vs Buyer)">
-                        <small class="form-text text-muted">Internal note for reference.</small>
+                      <div class="col-sm-6">
+                        <div class="margin-diff-box">
+                          <label for="p2pMarginDifferencePercent" class="font-weight-bold d-flex align-items-center mb-2">
+                            <span class="badge badge-info mr-2">P2P</span>
+                            <span>P2P Margin Difference (%) <span class="text-danger">*</span></span>
+                          </label>
+                          <div class="input-group input-group-sm">
+                            <input type="number" step="0.01" min="0" max="100" id="p2pMarginDifferencePercent" class="form-control font-weight-bold font-monospace" value="0.10" required>
+                            <div class="input-group-append">
+                              <span class="input-group-text font-weight-bold">%</span>
+                            </div>
+                          </div>
+                        </div>
                       </div>
                     </div>
 
-                    <div class="d-flex justify-content-between align-items-center mt-3 pt-3 border-top">
-                      <button type="submit" class="btn btn-primary font-weight-bold" id="btnSaveMarginDiff">
-                        <i class="fa fa-save mr-1"></i> Save Margin Difference
+                    <div class="d-flex justify-content-between align-items-center mt-3 pt-2 border-top">
+                      <button type="submit" class="btn btn-primary btn-sm px-3 font-weight-bold" id="btnSaveMarginDiff">
+                        <i class="fa fa-save mr-1"></i> Save Settings
                       </button>
                       <span class="text-muted small" id="marginDiffSaveStatus"></span>
                     </div>
                   </form>
-
                 </div>
               </div>
             </div>
@@ -2640,7 +2654,7 @@ module.exports = function createAdminServiceSettingsPage({
     const marginDiffLabel = document.getElementById('marginDiffEnabledLabel');
     if (marginDiffSwitch) {
       marginDiffSwitch.addEventListener('change', () => {
-        marginDiffLabel.textContent = marginDiffSwitch.checked ? 'Margin Difference Active' : 'Margin Difference Disabled';
+        marginDiffLabel.textContent = marginDiffSwitch.checked ? 'Active' : 'Disabled';
         marginDiffLabel.style.color = marginDiffSwitch.checked ? '#16a34a' : '#64748b';
       });
     }
@@ -2900,14 +2914,17 @@ module.exports = function createAdminServiceSettingsPage({
           const mdLabel = document.getElementById('marginDiffEnabledLabel');
           if (mdSwitch) mdSwitch.checked = m.isEnabled !== false;
           if (mdLabel) {
-            mdLabel.textContent = (mdSwitch && mdSwitch.checked) ? 'Margin Difference Active' : 'Margin Difference Disabled';
+            mdLabel.textContent = (mdSwitch && mdSwitch.checked) ? 'Active' : 'Disabled';
             mdLabel.style.color = (mdSwitch && mdSwitch.checked) ? '#16a34a' : '#64748b';
           }
-          if (m.marginDifferencePercent !== undefined) {
-            document.getElementById('marginDifferencePercent').value = m.marginDifferencePercent;
+          const fallbackPct = m.marginDifferencePercent !== undefined ? m.marginDifferencePercent : '0.10';
+          const p2aEl = document.getElementById('p2aMarginDifferencePercent');
+          const p2pEl = document.getElementById('p2pMarginDifferencePercent');
+          if (p2aEl) {
+            p2aEl.value = m.p2aMarginDifferencePercent !== undefined ? m.p2aMarginDifferencePercent : fallbackPct;
           }
-          if (m.description !== undefined) {
-            document.getElementById('marginDiffDescription').value = m.description;
+          if (p2pEl) {
+            p2pEl.value = m.p2pMarginDifferencePercent !== undefined ? m.p2pMarginDifferencePercent : fallbackPct;
           }
         }
 
@@ -3758,8 +3775,8 @@ module.exports = function createAdminServiceSettingsPage({
 
         const payload = {
           isEnabled: marginDiffSwitch ? marginDiffSwitch.checked : true,
-          marginDifferencePercent: document.getElementById('marginDifferencePercent').value.trim(),
-          description: document.getElementById('marginDiffDescription').value.trim(),
+          p2aMarginDifferencePercent: document.getElementById('p2aMarginDifferencePercent').value.trim(),
+          p2pMarginDifferencePercent: document.getElementById('p2pMarginDifferencePercent').value.trim(),
         };
 
         try {
@@ -3772,14 +3789,14 @@ module.exports = function createAdminServiceSettingsPage({
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Failed to save Margin Difference settings.');
           marginDiffSaveStatus.textContent = '✓ Saved successfully!';
-          marginDiffSaveStatus.className = 'text-success font-weight-bold';
+          marginDiffSaveStatus.className = 'text-success font-weight-bold small';
           setTimeout(() => marginDiffSaveStatus.textContent = '', 3000);
         } catch (err) {
           marginDiffSaveStatus.textContent = '✗ ' + err.message;
-          marginDiffSaveStatus.className = 'text-danger font-weight-bold';
+          marginDiffSaveStatus.className = 'text-danger font-weight-bold small';
         } finally {
           marginDiffSaveBtn.disabled = false;
-          marginDiffSaveBtn.innerHTML = '<i class="fa fa-save mr-1"></i> Save Margin Difference';
+          marginDiffSaveBtn.innerHTML = '<i class="fa fa-save mr-1"></i> Save Settings';
         }
       });
     }
@@ -4655,6 +4672,20 @@ module.exports = function createAdminServiceSettingsPage({
         p.apiUrl = DEFAULT_EZYTM_API_URL;
       }
     }
+    if (!result.margin_difference) {
+      result.margin_difference = {
+        isEnabled: true,
+        p2aMarginDifferencePercent: '0.10',
+        p2pMarginDifferencePercent: '0.10',
+        marginDifferencePercent: '0.10',
+      };
+    } else {
+      const md = result.margin_difference;
+      const fallback = md.marginDifferencePercent ?? md.percent ?? '0.10';
+      md.p2aMarginDifferencePercent = md.p2aMarginDifferencePercent ?? md.p2aPercent ?? fallback;
+      md.p2pMarginDifferencePercent = md.p2pMarginDifferencePercent ?? md.p2pPercent ?? fallback;
+      md.marginDifferencePercent = md.marginDifferencePercent ?? md.p2aMarginDifferencePercent;
+    }
     sendJson(response, 200, result);
   }
 
@@ -5525,16 +5556,20 @@ module.exports = function createAdminServiceSettingsPage({
 
   async function handleSaveMarginDifferenceSettings(request, response, input) {
     const isEnabled = input.isEnabled !== false;
-    const marginDiffPercent = parseFloat(input.marginDifferencePercent ?? input.percent ?? 0.10);
-    if (isNaN(marginDiffPercent) || marginDiffPercent < 0 || marginDiffPercent > 100) {
-      throw httpError('Margin difference percent must be a valid number between 0 and 100.', 400);
+    const p2aPercent = parseFloat(input.p2aMarginDifferencePercent ?? input.p2aPercent ?? input.marginDifferencePercent ?? input.percent ?? 0.10);
+    const p2pPercent = parseFloat(input.p2pMarginDifferencePercent ?? input.p2pPercent ?? input.marginDifferencePercent ?? input.percent ?? 0.10);
+    if (isNaN(p2aPercent) || p2aPercent < 0 || p2aPercent > 100) {
+      throw httpError('P2A margin difference percent must be a valid number between 0 and 100.', 400);
     }
-    const description = String(input.description || 'System margin difference deduction (Seller vs Buyer)').trim();
+    if (isNaN(p2pPercent) || p2pPercent < 0 || p2pPercent > 100) {
+      throw httpError('P2P margin difference percent must be a valid number between 0 and 100.', 400);
+    }
 
     const config = {
       isEnabled,
-      marginDifferencePercent: marginDiffPercent.toFixed(2),
-      description,
+      p2aMarginDifferencePercent: p2aPercent.toFixed(2),
+      p2pMarginDifferencePercent: p2pPercent.toFixed(2),
+      marginDifferencePercent: p2aPercent.toFixed(2),
     };
 
     const ciphertext = encryptServiceConfig(config);
