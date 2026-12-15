@@ -1,0 +1,407 @@
+'use strict';
+
+const { escapeHtml } = require('../lib/page-utils');
+const { renderAdminNavigation } = require('../config/admin-panel-menu');
+const { addPanelChrome } = require('../lib/panel-chrome');
+const { createAdminLeanHold, releaseSingleLeanHold } = require('../lib/wallet-helper');
+
+module.exports = function createAdminLeanWalletPage({ db, formatMinorUnits, readJson, checkSameOrigin, sendJson, httpError }) {
+
+  function formatDateTime(iso) {
+    if (!iso) return '-';
+    try {
+      return new Date(iso).toLocaleString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      });
+    } catch {
+      return String(iso).slice(0, 19);
+    }
+  }
+
+  function typeBadge(t) {
+    switch (t) {
+      case 'dispute': return '<span class="badge badge-warning text-dark">Pending Complaint</span>';
+      case 'refund_penalty': return '<span class="badge badge-danger">Refund Retention</span>';
+      case 'p2a_seller_gst': return '<span class="badge badge-primary">P2A Seller GST</span>';
+      case 'p2a_buyer_gst': return '<span class="badge badge-info">P2A Buyer GST</span>';
+      default: return '<span class="badge badge-dark">Admin Hold</span>';
+    }
+  }
+
+  async function sendAdminLeanWalletPage(admin, response, searchParams = new URLSearchParams()) {
+    const statusFilter = String(searchParams.get('status') || 'active').trim().toLowerCase();
+    const typeFilter = String(searchParams.get('type') || 'all').trim().toLowerCase();
+    const search = String(searchParams.get('search') || '').trim().slice(0, 80);
+
+    const usersRes = await db.query(
+      "SELECT id, username, name, gst_type FROM users WHERE role = 'user' AND deleted_at IS NULL ORDER BY username ASC"
+    );
+
+    const rows = [];
+    const filterRows = (list) => list.filter((r) => {
+      if (statusFilter !== 'all' && String(r.status || '').toLowerCase() !== statusFilter) return false;
+      if (typeFilter !== 'all' && String(r.hold_type || '').toLowerCase() !== typeFilter) return false;
+      if (search) {
+        const s = search.toLowerCase();
+        const hit = String(r.username || '').toLowerCase().includes(s)
+          || String(r.user_name || '').toLowerCase().includes(s)
+          || String(r.month_year || '').toLowerCase().includes(s);
+        if (!hit) return false;
+      }
+      return true;
+    });
+
+    try {
+      const r1 = await db.query(
+        `SELECT l.id, l.user_id, l.hold_type, l.wallet_scope, l.reference_type, l.reference_id, l.month_year,
+                l.base_amount_minor, l.commission_percent, l.commission_minor, l.taxable_minor, l.gst_minor, l.tds_minor,
+                l.amount_minor, l.status, l.release_note, l.released_at, l.created_at,
+                u.username, u.name AS user_name, u.gst_type,
+                'lean_wallet_holds' AS source_table
+         FROM lean_wallet_holds l
+         JOIN users u ON u.id = l.user_id
+         ORDER BY l.created_at DESC
+         LIMIT 500`
+      );
+      rows.push(...r1.rows);
+    } catch (_) {}
+
+    try {
+      const r2 = await db.query(
+        `SELECT l.id, l.seller_user_id AS user_id, l.lien_type AS hold_type, 'seller' AS wallet_scope,
+                'recharge_order' AS reference_type, l.order_id AS reference_id, NULL::text AS month_year,
+                l.base_recharge_minor AS base_amount_minor, 0::numeric AS commission_percent,
+                0::bigint AS commission_minor, 0::bigint AS taxable_minor, 0::bigint AS gst_minor, 0::bigint AS tds_minor,
+                l.amount_minor, l.status, l.release_reason AS release_note, l.released_at, l.created_at,
+                l.expires_at, l.multiplier,
+                u.username, u.name AS user_name, u.gst_type,
+                'seller_wallet_liens' AS source_table
+         FROM seller_wallet_liens l
+         JOIN users u ON u.id = l.seller_user_id
+         ORDER BY l.created_at DESC
+         LIMIT 500`
+      );
+      rows.push(...r2.rows);
+    } catch (_) {}
+
+    rows.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+    const filtered = filterRows(rows);
+
+    let activeTotalMinor = 0n;
+    let activeGstMinor = 0n;
+    let activeDisputeMinor = 0n;
+    for (const r of rows) {
+      if (r.status === 'active') {
+        const amt = BigInt(r.amount_minor || 0);
+        activeTotalMinor += amt;
+        if (r.hold_type === 'p2a_seller_gst' || r.hold_type === 'p2a_buyer_gst') activeGstMinor += amt;
+        if (r.hold_type === 'dispute' || r.hold_type === 'refund_penalty') activeDisputeMinor += amt;
+      }
+    }
+
+    const userOptions = usersRes.rows.map((u) =>
+      `<option value="${u.id}">${escapeHtml(u.name || u.username)} (@${escapeHtml(u.username)})${u.gst_type ? ` [${u.gst_type}]` : ''}</option>`
+    ).join('');
+
+    const rowsHtml = filtered.map((r, i) => {
+      const isActive = r.status === 'active';
+      const statusBadge = isActive
+        ? '<span class="badge badge-warning text-dark">Active (Held)</span>'
+        : (r.status === 'released' ? '<span class="badge badge-success">Released</span>' : '<span class="badge badge-secondary">Deducted</span>');
+      let info = escapeHtml(r.release_note || '-');
+      if (r.hold_type === 'p2a_seller_gst') {
+        info = `Redeem: ₹${formatMinorUnits(r.base_amount_minor || 0)} | Comm: ₹${formatMinorUnits(r.commission_minor || 0)} | Taxable: ₹${formatMinorUnits(r.taxable_minor || 0)} | TDS (2%): ₹${formatMinorUnits(r.tds_minor || 0)}`;
+      } else if (r.hold_type === 'p2a_buyer_gst') {
+        info = `Billing: ₹${formatMinorUnits(r.base_amount_minor || 0)} | Comm (${Number(r.commission_percent || 0).toFixed(2)}%): ₹${formatMinorUnits(r.commission_minor || 0)} | Month: ${escapeHtml(r.month_year || '-')}`;
+      } else if (r.hold_type === 'dispute' || r.hold_type === 'refund_penalty') {
+        info = `Recharge: ₹${formatMinorUnits(r.base_amount_minor || 0)} (${Number(r.multiplier || 1).toFixed(1)}x)${r.expires_at ? ` · Exp: ${escapeHtml(formatDateTime(r.expires_at))}` : ''}`;
+      }
+      return `
+        <tr>
+          <td class="text-center font-weight-bold text-muted">${i + 1}</td>
+          <td class="small font-monospace" style="white-space:nowrap;">${escapeHtml(formatDateTime(r.created_at))}</td>
+          <td>
+            <div class="font-weight-bold text-dark">${escapeHtml(r.user_name || r.username)}</div>
+            <div class="small text-muted font-monospace">@${escapeHtml(r.username)} ${r.gst_type ? `<span class="badge badge-light border">${escapeHtml(r.gst_type)}</span>` : ''}</div>
+          </td>
+          <td>${typeBadge(r.hold_type)}<div class="small text-muted text-uppercase mt-1">${escapeHtml(r.wallet_scope || 'seller')}</div></td>
+          <td class="small">${info}</td>
+          <td class="text-right font-weight-bold font-monospace ${isActive ? 'text-danger' : 'text-muted'}" style="font-size:14px;">₹${formatMinorUnits(r.amount_minor || 0)}</td>
+          <td class="text-center">${statusBadge}</td>
+          <td class="text-center">
+            ${isActive ? `
+              <button type="button" class="btn btn-xs btn-success font-weight-bold btn-release-hold" data-id="${escapeHtml(r.id)}" data-source="${escapeHtml(r.source_table)}" data-amount="${formatMinorUnits(r.amount_minor || 0)}">
+                <i class="fa fa-unlock mr-1"></i> Release
+              </button>
+            ` : `<span class="small text-muted">${r.released_at ? escapeHtml(formatDateTime(r.released_at)) : 'Closed'}</span>`}
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    const html = `<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lean Wallet Management - Exchange Admin</title>
+  <link rel="stylesheet" href="/assets/plugins/bootstrap/css/bootstrap.css">
+  <link rel="stylesheet" href="/assets/css/style.css">
+  <link rel="stylesheet" href="/assets/css/dark.css">
+  <link rel="stylesheet" href="/assets/css/skins.css">
+  <link rel="stylesheet" href="/assets/css/icons.css">
+  <style>
+    body { background:#f1f5f9; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+    .page-container { padding: 16px 20px 50px; }
+    .btn-xs { padding: 3px 9px; font-size: 11px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+<div class="page">
+  <div class="page-main">
+    ${renderAdminNavigation('/admin/payment/lean-wallet')}
+    <div class="page-container">
+      <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+        <div>
+          <h4 class="font-weight-bold text-dark mb-1"><i class="fa fa-lock text-warning mr-2"></i> Lean Wallet Holds &amp; Releases</h4>
+          <div class="small text-muted">View, place manual holds, and manually release Seller/Buyer GST &amp; dispute holds across users.</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-warning font-weight-bold text-dark" data-toggle="modal" data-target="#manualHoldModal">
+          <i class="fa fa-plus-circle mr-1"></i> Add Manual Lean Hold
+        </button>
+      </div>
+
+      <div class="row mb-3">
+        <div class="col-md-4 mb-2"><div class="card border-left border-warning p-3"><div class="small font-weight-bold text-muted text-uppercase">Total Active Lean Holds</div><h3 class="mb-0 text-warning font-monospace font-weight-bold">₹${formatMinorUnits(activeTotalMinor)}</h3></div></div>
+        <div class="col-md-4 mb-2"><div class="card border-left border-primary p-3"><div class="small font-weight-bold text-muted text-uppercase">Active P2A GST Holds</div><h3 class="mb-0 text-primary font-monospace font-weight-bold">₹${formatMinorUnits(activeGstMinor)}</h3></div></div>
+        <div class="col-md-4 mb-2"><div class="card border-left border-danger p-3"><div class="small font-weight-bold text-muted text-uppercase">Active Dispute &amp; Penalty Holds</div><h3 class="mb-0 text-danger font-monospace font-weight-bold">₹${formatMinorUnits(activeDisputeMinor)}</h3></div></div>
+      </div>
+
+      <div id="leanAlert" class="alert" style="display:none;"></div>
+
+      <div class="card shadow-sm border-0 mb-3">
+        <div class="card-body py-2 px-3">
+          <form method="GET" action="/admin/payment/lean-wallet" class="form-inline flex-wrap" style="gap:10px;">
+            <input type="text" name="search" class="form-control form-control-sm" placeholder="Username / Name / Month..." value="${escapeHtml(search)}">
+            <select name="type" class="form-control form-control-sm">
+              <option value="all"${typeFilter === 'all' ? ' selected' : ''}>All Categories</option>
+              <option value="p2a_seller_gst"${typeFilter === 'p2a_seller_gst' ? ' selected' : ''}>P2A Seller GST</option>
+              <option value="p2a_buyer_gst"${typeFilter === 'p2a_buyer_gst' ? ' selected' : ''}>P2A Buyer GST</option>
+              <option value="dispute"${typeFilter === 'dispute' ? ' selected' : ''}>Pending Complaint</option>
+              <option value="refund_penalty"${typeFilter === 'refund_penalty' ? ' selected' : ''}>Refund Retention</option>
+              <option value="admin_hold"${typeFilter === 'admin_hold' ? ' selected' : ''}>Admin Manual Hold</option>
+            </select>
+            <select name="status" class="form-control form-control-sm">
+              <option value="active"${statusFilter === 'active' ? ' selected' : ''}>Active (Held)</option>
+              <option value="released"${statusFilter === 'released' ? ' selected' : ''}>Released</option>
+              <option value="deducted"${statusFilter === 'deducted' ? ' selected' : ''}>Deducted</option>
+              <option value="all"${statusFilter === 'all' ? ' selected' : ''}>All Statuses</option>
+            </select>
+            <button type="submit" class="btn btn-sm btn-primary font-weight-bold">Filter</button>
+            <a href="/admin/payment/lean-wallet" class="btn btn-sm btn-outline-secondary">Reset</a>
+          </form>
+        </div>
+      </div>
+
+      <div class="card shadow-sm border-0">
+        <div class="table-responsive">
+          <table class="table table-bordered table-sm table-hover mb-0">
+            <thead class="thead-light">
+              <tr>
+                <th class="text-center">#</th>
+                <th>Created At</th>
+                <th>User</th>
+                <th>Category</th>
+                <th>Calculation / Reason</th>
+                <th class="text-right">Amount</th>
+                <th class="text-center">Status</th>
+                <th class="text-center">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml || '<tr><td colspan="8" class="text-center py-4 text-muted font-weight-bold">No matching Lean Wallet holds found.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal fade" id="manualHoldModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <form id="manualHoldForm">
+        <div class="modal-header bg-light">
+          <h5 class="modal-title font-weight-bold">Hold Balance in User Lean Wallet</h5>
+          <button type="button" class="close" data-dismiss="modal">&times;</button>
+        </div>
+        <div class="modal-body">
+          <div class="form-group">
+            <label class="small font-weight-bold">Select User *</label>
+            <select id="holdUserId" class="form-control form-control-sm" required>
+              <option value="">Choose user...</option>
+              ${userOptions}
+            </select>
+          </div>
+          <div class="form-row">
+            <div class="col-6 form-group">
+              <label class="small font-weight-bold">Wallet Scope *</label>
+              <select id="holdScope" class="form-control form-control-sm">
+                <option value="seller">Seller Wallet</option>
+                <option value="buyer">Buyer Wallet</option>
+                <option value="general">General (Both)</option>
+              </select>
+            </div>
+            <div class="col-6 form-group">
+              <label class="small font-weight-bold">Hold Amount (₹) *</label>
+              <input type="number" step="0.01" min="0.01" id="holdAmount" class="form-control form-control-sm" required placeholder="0.00">
+            </div>
+          </div>
+          <div class="form-group mb-0">
+            <label class="small font-weight-bold">Reason / Note *</label>
+            <input type="text" id="holdReason" class="form-control form-control-sm" required maxlength="200" placeholder="Reason for holding amount">
+          </div>
+        </div>
+        <div class="modal-footer bg-light">
+          <button type="button" class="btn btn-sm btn-secondary" data-dismiss="modal">Cancel</button>
+          <button type="submit" class="btn btn-sm btn-warning font-weight-bold text-dark" id="btnSaveHold">Hold Amount</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<script src="/assets/js/jquery-3.5.1.min.js"></script>
+<script src="/assets/plugins/bootstrap/js/bootstrap.min.js"></script>
+<script src="/auth-client.js"></script>
+<script>
+  const alertEl = document.getElementById('leanAlert');
+  document.getElementById('manualHoldForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('btnSaveHold');
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/admin/lean-wallet/hold', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          userId: document.getElementById('holdUserId').value,
+          walletScope: document.getElementById('holdScope').value,
+          amount: document.getElementById('holdAmount').value,
+          reason: document.getElementById('holdReason').value,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to hold balance');
+      window.location.reload();
+    } catch (err) {
+      alertEl.className = 'alert alert-danger font-weight-bold';
+      alertEl.textContent = err.message;
+      alertEl.style.display = 'block';
+      btn.disabled = false;
+    }
+  });
+
+  document.querySelectorAll('.btn-release-hold').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!window.confirm('Release held amount ₹' + btn.dataset.amount + ' from user Lean Wallet?')) return;
+      const reason = window.prompt('Release note / reason (optional):', 'Manually released by Admin (GST Input Credit / Verified)') || 'Manually released by Admin';
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/admin/lean-wallet/release', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            id: btn.dataset.id,
+            sourceTable: btn.dataset.source,
+            reason,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to release hold');
+        window.location.reload();
+      } catch (err) {
+        alertEl.className = 'alert alert-danger font-weight-bold';
+        alertEl.textContent = err.message;
+        alertEl.style.display = 'block';
+        btn.disabled = false;
+      }
+    });
+  });
+</script>
+</body>
+</html>`;
+
+    response.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
+    });
+    response.end(await addPanelChrome(html, { role: 'admin', currentPath: '/admin/payment/lean-wallet' }));
+  }
+
+  async function handleAdminCreateLeanHold(request, response, admin) {
+    checkSameOrigin(request);
+    if (!admin || admin.role !== 'admin') throw httpError('admin access required', 403);
+    const input = await readJson(request);
+    const userId = String(input.userId || '').trim();
+    const walletScope = String(input.walletScope || 'seller').trim().toLowerCase();
+    const amountNum = Number(input.amount);
+    const reason = String(input.reason || 'Manual hold by Admin').trim();
+    if (!userId) throw httpError('User ID is required.', 400);
+    if (!Number.isFinite(amountNum) || amountNum <= 0) throw httpError('Enter a valid positive amount.', 400);
+    const amountMinor = BigInt(Math.round(amountNum * 100));
+
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("INSERT INTO wallets (user_id, currency) VALUES ($1, 'INR') ON CONFLICT (user_id, currency) DO NOTHING", [userId]);
+      const res = await createAdminLeanHold(client, { userId, walletScope, amountMinor, reason, adminId: admin.id });
+      await client.query('COMMIT');
+      sendJson(response, 200, { ok: true, holdId: res.holdId, totalLeanMinor: res.totalLeanMinor.toString(), message: 'Amount held in user Lean Wallet.' });
+    } catch (e) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
+  async function handleAdminReleaseLeanHold(request, response, admin) {
+    checkSameOrigin(request);
+    if (!admin || admin.role !== 'admin') throw httpError('admin access required', 403);
+    const input = await readJson(request);
+    const holdId = String(input.id || '').trim();
+    const sourceTable = String(input.sourceTable || 'lean_wallet_holds').trim();
+    const reason = String(input.reason || 'Manually released by Admin').trim();
+    if (!holdId) throw httpError('Hold ID is required.', 400);
+
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const released = await releaseSingleLeanHold(client, { holdId, sourceTable, releasedBy: admin.id, reason });
+      if (!released) throw httpError('Active hold record not found or already released.', 404);
+      await client.query('COMMIT');
+      sendJson(response, 200, { ok: true, releasedMinor: released.amountMinor.toString(), message: 'Lean Wallet hold released successfully.' });
+    } catch (e) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
+  return { sendAdminLeanWalletPage, handleAdminCreateLeanHold, handleAdminReleaseLeanHold };
+};

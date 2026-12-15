@@ -2,7 +2,7 @@
 
 const { escapeHtml, useFullWidthContainers } = require('../lib/page-utils');
 const { renderUserNavigation } = require('../config/user-panel-menu');
-const { getWalletMode } = require('../lib/wallet-helper');
+const { getWalletMode, getP2aMarginSettings, getIstMonthYear } = require('../lib/wallet-helper');
 const { addPanelChrome } = require('../lib/panel-chrome');
 const {
   MONTHS,
@@ -14,7 +14,7 @@ const {
   formatDisplayDate,
 } = require('../lib/invoice-utils');
 
-module.exports = function createUserInvoicePages({ db, formatMinorUnits }) {
+module.exports = function createUserInvoicePages({ db, formatMinorUnits, decryptServiceConfig }) {
 
   async function getAdminState() {
     try {
@@ -27,18 +27,21 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits }) {
   }
 
   async function sendUserInvoicePage(user, type, response, searchParams) {
-    const defaultLast = getLastMonthYear();
+    const defaultLast = (type === 'buyer-commission' || type === 'seller-commission')
+      ? (() => { const my = getIstMonthYear().split('-'); return { year: my[0], month: my[1] }; })()
+      : getLastMonthYear();
     const selectedYear = String(searchParams.get('year') || defaultLast.year).trim();
     const selectedMonth = String(searchParams.get('month') || defaultLast.month).trim().padStart(2, '0');
     const selectedMonthYear = `${selectedYear}-${selectedMonth}`;
     const statusFilter = String(searchParams.get('status') || 'all').trim().toLowerCase();
     const walletMode = await getWalletMode(db).catch(() => 'single');
+    const p2aSettings = await getP2aMarginSettings(db, decryptServiceConfig);
 
     const adminState = await getAdminState();
 
     // Auto-sync monthly records for this selected year & month
     try {
-      await syncMonthlyInvoices(db, selectedYear, selectedMonth, adminState);
+      await syncMonthlyInvoices(db, selectedYear, selectedMonth, adminState, p2aSettings);
     } catch (err) {
       console.warn('[User Invoice Sync Error]:', err.message);
     }
@@ -375,11 +378,13 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits }) {
     // ==========================================
     if (type === 'seller-gst' || type === 'seller') {
       const sellerRes = await db.query(
-        `SELECT inv.id, inv.user_id, inv.month_year, inv.redeem_amount_minor,
+        `SELECT inv.id, inv.user_id, inv.month_year, inv.gst_type, inv.redeem_amount_minor,
+                inv.commission_percent, inv.commission_amount_minor, inv.tds_amount_minor,
                 inv.taxable_amount_minor, inv.cgst_amount_minor, inv.sgst_amount_minor, inv.igst_amount_minor,
                 inv.file_name, inv.file_mime, inv.status, inv.created_at, inv.updated_at,
                 u.name AS user_name, u.username, u.business_name, u.state AS user_state,
-                COALESCE(u.gst_number, k.gst_number, '-') AS gst_number
+                COALESCE(u.gst_number, k.gst_number, '-') AS gst_number,
+                COALESCE((SELECT SUM(l.amount_minor) FROM lean_wallet_holds l WHERE l.user_id = inv.user_id AND l.hold_type = 'p2a_seller_gst' AND l.month_year = inv.month_year AND l.status = 'active'), 0) AS active_gst_hold_minor
          FROM seller_gst_invoices inv
          JOIN users u ON u.id = inv.user_id
          LEFT JOIN user_kyc k ON k.user_id = u.id
@@ -391,11 +396,16 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits }) {
       const sellerRowsHtml = sellerRes.rows.map((row) => {
         const [y, m] = row.month_year.split('-');
         const mName = getMonthName(m);
-        const invAmt = BigInt(row.redeem_amount_minor || 0);
+        const invAmt = row.gst_type === 'P2A' && BigInt(row.commission_amount_minor || 0) > 0n
+          ? BigInt(row.commission_amount_minor || 0)
+          : BigInt(row.redeem_amount_minor || 0);
+        const redeemAmt = BigInt(row.redeem_amount_minor || 0);
         const taxAmt = BigInt(row.taxable_amount_minor || 0);
         const cgstAmt = BigInt(row.cgst_amount_minor || 0);
         const sgstAmt = BigInt(row.sgst_amount_minor || 0);
         const igstAmt = BigInt(row.igst_amount_minor || 0);
+        const tdsAmt = BigInt(row.tds_amount_minor || 0);
+        const heldGstMinor = BigInt(row.active_gst_hold_minor || 0);
 
         let normStatus = (row.status || 'pending').toLowerCase();
         if (normStatus === 'uploaded') normStatus = 'waiting_for_approval';
@@ -442,14 +452,15 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits }) {
             <td class="text-center font-weight-bold text-dark">${escapeHtml(mName)}</td>
             <td>
               <strong class="text-dark">${escapeHtml(row.user_name || user.name)}</strong>
-              <div class="small text-muted font-monospace">${escapeHtml(row.username || user.username)}</div>
+              <div class="small text-muted font-monospace">${escapeHtml(row.username || user.username)} ${row.gst_type === 'P2A' ? '<span class="badge badge-primary">P2A</span>' : ''}</div>
+              ${row.gst_type === 'P2A' ? `<div class="small text-muted">Redeem: ₹${formatMinorUnits(redeemAmt)} @ ${Number(row.commission_percent || 0).toFixed(2)}% | TDS 2%: ₹${formatMinorUnits(tdsAmt)}</div>` : ''}
             </td>
             <td class="font-monospace font-weight-bold">${escapeHtml(row.gst_number || '-')}</td>
             <td class="text-right font-monospace text-dark font-weight-bold">₹${formatMinorUnits(taxAmt)}</td>
             <td class="text-right font-monospace text-muted">₹${formatMinorUnits(cgstAmt)}</td>
             <td class="text-right font-monospace text-muted">₹${formatMinorUnits(sgstAmt)}</td>
             <td class="text-right font-monospace text-muted">₹${formatMinorUnits(igstAmt)}</td>
-            <td class="text-right font-monospace font-weight-bold text-primary" style="font-size:14px;">₹${formatMinorUnits(invAmt)}</td>
+            <td class="text-right font-monospace font-weight-bold text-primary" style="font-size:14px;">₹${formatMinorUnits(invAmt)}${row.gst_type === 'P2A' && heldGstMinor > 0n ? `<div class="small text-warning">GST Hold: ₹${formatMinorUnits(heldGstMinor)}</div>` : ''}</td>
             <td class="text-center">${statusBadge}</td>
             <td class="text-center small text-muted font-monospace">${escapeHtml(formatDisplayDate(row.created_at))}</td>
             <td class="text-center small text-muted font-monospace">${escapeHtml(row.updated_at && row.updated_at !== row.created_at ? formatDisplayDate(row.updated_at) : '-')}</td>
@@ -715,7 +726,7 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits }) {
     }
 
     // ==========================================
-    // 3. COMMISSION INVOICES
+    // 3. COMMISSION INVOICES (P2A Upload + Monthly Summary)
     // ==========================================
     if (type === 'buyer-commission' || type === 'seller-commission') {
       const isBuyer = type === 'buyer-commission';
@@ -723,16 +734,73 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits }) {
       const userCol = isBuyer ? 'r.user_id' : 'r.seller_user_id';
       const { start, end } = getMonthRange(selectedYear, selectedMonth);
 
+      const userMetaRes = await db.query('SELECT gst_type, state FROM users WHERE id = $1', [user.id]).catch(() => ({ rows: [{}] }));
+      const userGstType = userMetaRes.rows[0]?.gst_type || '';
+
       const commRes = await db.query(
-        `SELECT COALESCE(SUM(${colName}), 0) AS total_comm_minor, COUNT(id) AS txn_count
+        `SELECT COALESCE(SUM(r.amount_minor), 0) AS total_billing_minor,
+                COALESCE(SUM(${colName}), 0) AS total_comm_minor,
+                COUNT(id) AS txn_count
          FROM recharge_orders r
          WHERE ${userCol} = $1 AND r.status = 'successful'
            AND r.created_at >= $2 AND r.created_at < $3`,
         [user.id, start, end],
       );
+      const totalBillingMinor = BigInt(commRes.rows[0]?.total_billing_minor || 0);
       const totalCommMinor = BigInt(commRes.rows[0]?.total_comm_minor || 0);
       const formattedComm = `₹${formatMinorUnits(totalCommMinor)}`;
       const txnCount = parseInt(commRes.rows[0]?.txn_count || 0, 10);
+
+      let buyerCommRowsHtml = '';
+      if (isBuyer) {
+        const bcRes = await db.query(
+          `SELECT inv.id, inv.month_year, inv.gst_type, inv.billing_amount_minor, inv.commission_percent,
+                  inv.commission_amount_minor, inv.taxable_amount_minor, inv.cgst_amount_minor, inv.sgst_amount_minor,
+                  inv.igst_amount_minor, inv.total_gst_minor, inv.file_name, inv.status, inv.approved_at, inv.created_at, inv.updated_at,
+                  COALESCE((SELECT SUM(l.amount_minor) FROM lean_wallet_holds l WHERE l.user_id = inv.user_id AND l.hold_type = 'p2a_buyer_gst' AND l.month_year = inv.month_year AND l.status = 'active'), 0) AS active_gst_hold_minor
+           FROM buyer_commission_invoices inv
+           WHERE inv.user_id = $1
+           ORDER BY inv.month_year DESC`,
+          [user.id]
+        ).catch(() => ({ rows: [] }));
+
+        buyerCommRowsHtml = bcRes.rows.map((r) => {
+          const [ry, rm] = String(r.month_year || selectedMonthYear).split('-');
+          const mLabel = `${getMonthName(rm)} ${ry}`;
+          let st = (r.status || 'pending').toLowerCase();
+          if (st === 'uploaded') st = 'waiting_for_approval';
+          const badge = st === 'approved'
+            ? '<span class="badge badge-success px-2 py-1"><i class="fa fa-check-circle mr-1"></i> Approved &amp; Released</span>'
+            : (st === 'waiting_for_approval'
+              ? '<span class="badge badge-info px-2 py-1"><i class="fa fa-hourglass-half mr-1"></i> Waiting for Approval</span>'
+              : '<span class="badge badge-warning text-dark px-2 py-1"><i class="fa fa-upload mr-1"></i> Upload Required</span>');
+          const heldMinor = BigInt(r.active_gst_hold_minor || 0);
+          let actHtml = '';
+          if (st === 'approved') {
+            actHtml = `<a href="/api/user/commission-invoices/download?month=${escapeHtml(r.month_year)}" target="_blank" class="btn btn-xs btn-outline-success font-weight-bold"><i class="fa fa-file-pdf-o mr-1"></i> View Invoice</a>`;
+          } else if (st === 'waiting_for_approval') {
+            actHtml = `
+              <a href="/api/user/commission-invoices/download?month=${escapeHtml(r.month_year)}" target="_blank" class="btn btn-xs btn-outline-primary mr-1 font-weight-bold"><i class="fa fa-eye mr-1"></i> View</a>
+              <button type="button" class="btn btn-xs btn-outline-secondary font-weight-bold btn-open-buyer-comm-upload" data-month="${escapeHtml(r.month_year)}" data-amount="₹${formatMinorUnits(r.commission_amount_minor || 0)}" data-gst="₹${formatMinorUnits(r.total_gst_minor || 0)}"><i class="fa fa-refresh mr-1"></i> Re-Upload</button>
+            `;
+          } else {
+            actHtml = `<button type="button" class="btn btn-xs btn-primary font-weight-bold btn-open-buyer-comm-upload" data-month="${escapeHtml(r.month_year)}" data-amount="₹${formatMinorUnits(r.commission_amount_minor || 0)}" data-gst="₹${formatMinorUnits(r.total_gst_minor || 0)}"><i class="fa fa-upload mr-1"></i> Upload Invoice</button>`;
+          }
+          return `
+            <tr>
+              <td class="font-weight-bold">${escapeHtml(mLabel)}</td>
+              <td class="text-right font-monospace">₹${formatMinorUnits(r.billing_amount_minor || 0)}</td>
+              <td class="text-center font-monospace">${Number(r.commission_percent || 0).toFixed(2)}%</td>
+              <td class="text-right font-monospace">₹${formatMinorUnits(r.taxable_amount_minor || 0)}</td>
+              <td class="text-right font-monospace">₹${formatMinorUnits(BigInt(r.cgst_amount_minor || 0) + BigInt(r.sgst_amount_minor || 0) + BigInt(r.igst_amount_minor || 0))}</td>
+              <td class="text-right font-weight-bold font-monospace text-primary">₹${formatMinorUnits(r.commission_amount_minor || 0)}</td>
+              <td class="text-right font-weight-bold font-monospace ${heldMinor > 0n ? 'text-warning' : 'text-success'}">${heldMinor > 0n ? `₹${formatMinorUnits(heldMinor)} Held` : 'Released'}</td>
+              <td class="text-center">${badge}</td>
+              <td class="text-center">${actHtml}</td>
+            </tr>
+          `;
+        }).join('');
+      }
 
       const title = isBuyer ? 'Buyer Commission Invoice' : 'Seller Commission Invoice';
 
@@ -750,7 +818,8 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits }) {
   <style>
     body { background-color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
     .page-container { padding: 16px 20px 50px; }
-    .card-box { background:#fff; border-radius:10px; box-shadow:0 2px 8px rgba(0,0,0,0.06); padding:25px; border:1px solid #e2e8f0; }
+    .card-box { background:#fff; border-radius:10px; box-shadow:0 2px 8px rgba(0,0,0,0.06); padding:22px; border:1px solid #e2e8f0; margin-bottom:20px; }
+    .btn-xs { padding: 3px 9px; font-size: 11px; border-radius: 4px; }
   </style>
 </head>
 <body>
@@ -761,8 +830,8 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits }) {
 
         <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
           <div>
-            <h4 class="page-title mb-1 text-dark font-weight-bold"><i class="fa fa-percent mr-2 text-primary"></i> ${title}</h4>
-            <div class="small text-muted">Monthly commission statement and invoice</div>
+            <h4 class="page-title mb-1 text-dark font-weight-bold"><i class="fa fa-percent mr-2 text-primary"></i> ${title} ${userGstType ? `<span class="badge badge-primary ml-1">${escapeHtml(userGstType)}</span>` : ''}</h4>
+            <div class="small text-muted">Monthly commission statement${isBuyer && userGstType === 'P2A' ? ' &amp; Commission Invoice upload to release P2A GST Lean Wallet hold' : ''}</div>
           </div>
           <form method="GET" action="/invoice/${type}-invoice" class="form-inline">
             <select name="year" class="form-control form-control-sm mr-1">
@@ -778,61 +847,188 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits }) {
           </form>
         </div>
 
+        <div id="buyerCommAlert" class="alert" style="display:none;"></div>
+
         <div class="card-box">
           <div class="d-flex justify-content-between align-items-center border-bottom pb-3 mb-3">
             <div>
-              <h4 class="font-weight-bold text-dark mb-0">${title.toUpperCase()}</h4>
+              <h5 class="font-weight-bold text-dark mb-0">${title.toUpperCase()}</h5>
               <div class="text-muted small">Month: <strong>${monthLabel}</strong></div>
             </div>
             <div class="text-right">
               <div class="small text-muted">User: <strong>${escapeHtml(user.name)}</strong> (${escapeHtml(user.username)})</div>
-              <div class="small text-muted">Role: <strong>${escapeHtml(user.role)}</strong></div>
+              <div class="small text-muted">Billing: <strong class="font-monospace">₹${formatMinorUnits(totalBillingMinor)}</strong> (${txnCount} successful txns)</div>
             </div>
           </div>
 
           <div class="row">
-            <div class="col-md-6">
+            <div class="col-md-4">
               <div class="bg-light p-3 rounded mb-3">
-                <div class="small text-uppercase font-weight-bold text-muted">Total Successful Transactions</div>
+                <div class="small text-uppercase font-weight-bold text-muted">Successful Transactions (${monthLabel})</div>
                 <h3 class="font-weight-bold text-dark mb-0 mt-1">${txnCount}</h3>
               </div>
             </div>
-            <div class="col-md-6">
+            <div class="col-md-4">
               <div class="bg-light p-3 rounded mb-3">
-                <div class="small text-uppercase font-weight-bold text-muted">${isBuyer ? 'Total Buyer Margin Earned' : 'Total Seller Discount/Commission'}</div>
+                <div class="small text-uppercase font-weight-bold text-muted">${isBuyer ? 'Total Billing Volume' : 'Total Sales Volume'}</div>
+                <h3 class="font-weight-bold text-primary font-monospace mb-0 mt-1">₹${formatMinorUnits(totalBillingMinor)}</h3>
+              </div>
+            </div>
+            <div class="col-md-4">
+              <div class="bg-light p-3 rounded mb-3">
+                <div class="small text-uppercase font-weight-bold text-muted">${isBuyer ? 'Actual Margin Earned' : 'Total Seller Discount/Commission'}</div>
                 <h3 class="font-weight-bold text-success font-monospace mb-0 mt-1">${formattedComm}</h3>
               </div>
             </div>
           </div>
 
-          <div class="table-responsive">
-            <table class="table table-bordered table-sm mb-0">
-              <thead class="thead-light">
-                <tr>
-                  <th>Description</th>
-                  <th class="text-center">Count</th>
-                  <th class="text-right">Total Commission Amount (₹)</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>${isBuyer ? 'Recharge Purchase Commission' : 'Recharge Sales Discount/Commission'} (${monthLabel})</td>
-                  <td class="text-center font-monospace">${txnCount}</td>
-                  <td class="text-right font-weight-bold font-monospace text-success">${formattedComm}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+          ${isBuyer ? `
+            <h6 class="font-weight-bold text-dark mt-2 mb-2">
+              <i class="fa fa-upload text-primary mr-1"></i> Monthly P2A Commission Invoices (Upload to Release Lean GST Hold)
+            </h6>
+            <div class="table-responsive">
+              <table class="table table-bordered table-sm mb-0">
+                <thead class="thead-light">
+                  <tr>
+                    <th>Month</th>
+                    <th class="text-right">Billing Amount</th>
+                    <th class="text-center">P2A Rate</th>
+                    <th class="text-right">Taxable Value</th>
+                    <th class="text-right">GST (18%)</th>
+                    <th class="text-right">Total Invoice</th>
+                    <th class="text-right">Lean GST Hold</th>
+                    <th class="text-center">Status</th>
+                    <th class="text-center">Upload / View</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${buyerCommRowsHtml || '<tr><td colspan="9" class="text-center py-4 text-muted font-weight-bold">No P2A buyer commission invoices yet (generated automatically when P2A buyer completes billing).</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          ` : `
+            <div class="table-responsive">
+              <table class="table table-bordered table-sm mb-0">
+                <thead class="thead-light">
+                  <tr>
+                    <th>Description</th>
+                    <th class="text-center">Count</th>
+                    <th class="text-right">Total Commission Amount (₹)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Recharge Sales Discount/Commission (${monthLabel})</td>
+                    <td class="text-center font-monospace">${txnCount}</td>
+                    <td class="text-right font-weight-bold font-monospace text-success">${formattedComm}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          `}
         </div>
 
       </div>
     </div>
   </div>
 
+  ${isBuyer ? `
+  <div class="modal fade" id="buyerCommUploadModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-content">
+        <form id="buyerCommUploadForm">
+          <div class="modal-header bg-light">
+            <h5 class="modal-title font-weight-bold text-dark"><i class="fa fa-upload text-primary mr-2"></i> Upload Buyer Commission Invoice</h5>
+            <button type="button" class="close" data-dismiss="modal">&times;</button>
+          </div>
+          <div class="modal-body p-4">
+            <input type="hidden" id="bcModalMonth">
+            <div class="alert alert-light border small mb-3">
+              Billing Month: <strong id="bcModalPeriod"></strong><br>
+              Total Commission Invoice: <strong id="bcModalAmount" class="text-primary font-monospace"></strong><br>
+              GST Hold to Release Upon Approval: <strong id="bcModalGst" class="text-warning font-monospace"></strong>
+            </div>
+            <div class="form-group mb-2">
+              <label class="small font-weight-bold">Select Commission Invoice File (PDF, PNG, JPG, WEBP) *</label>
+              <input type="file" id="bcModalFile" class="form-control-file border p-2 rounded" accept=".pdf,image/png,image/jpeg,image/webp" required>
+              <small class="text-muted">Max 5MB. Admin approval releases your held GST balance from Lean Wallet.</small>
+            </div>
+            <div id="bcModalErr" class="alert alert-danger small font-weight-bold" style="display:none;"></div>
+          </div>
+          <div class="modal-footer bg-light">
+            <button type="button" class="btn btn-sm btn-secondary" data-dismiss="modal">Cancel</button>
+            <button type="submit" class="btn btn-sm btn-primary font-weight-bold" id="btnSubmitBcUpload"><i class="fa fa-upload mr-1"></i> Upload Commission Invoice</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+  ` : ''}
+
   <script src="/assets/js/jquery-3.5.1.min.js"></script>
   <script src="/assets/plugins/bootstrap/js/bootstrap.min.js"></script>
   <script src="/assets/plugins/horizontal-menu/horizontal.js"></script>
   <script src="/auth-client.js"></script>
+  ${isBuyer ? `
+  <script>
+    document.querySelectorAll('.btn-open-buyer-comm-upload').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.getElementById('bcModalMonth').value = btn.dataset.month;
+        document.getElementById('bcModalPeriod').textContent = btn.dataset.month;
+        document.getElementById('bcModalAmount').textContent = btn.dataset.amount;
+        document.getElementById('bcModalGst').textContent = btn.dataset.gst;
+        document.getElementById('bcModalFile').value = '';
+        document.getElementById('bcModalErr').style.display = 'none';
+        $('#buyerCommUploadModal').modal('show');
+      });
+    });
+    const bcForm = document.getElementById('buyerCommUploadForm');
+    if (bcForm) {
+      bcForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const fileIn = document.getElementById('bcModalFile');
+        const errEl = document.getElementById('bcModalErr');
+        const submitBtn = document.getElementById('btnSubmitBcUpload');
+        errEl.style.display = 'none';
+        if (!fileIn.files.length) return;
+        const file = fileIn.files[0];
+        if (file.size > 5 * 1024 * 1024) {
+          errEl.textContent = 'File exceeds 5MB limit.';
+          errEl.style.display = 'block';
+          return;
+        }
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '<i class="fa fa-spinner fa-spin mr-1"></i> Uploading...';
+        const reader = new FileReader();
+        reader.onload = async function() {
+          try {
+            const base64Data = reader.result.split(',')[1];
+            const res = await fetch('/api/user/commission-invoices/upload', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              credentials: 'same-origin',
+              body: JSON.stringify({
+                month: document.getElementById('bcModalMonth').value,
+                fileName: file.name,
+                fileMime: file.type || 'application/pdf',
+                fileData: base64Data,
+              }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Upload failed.');
+            window.location.reload();
+          } catch (err) {
+            errEl.textContent = err.message;
+            errEl.style.display = 'block';
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = '<i class="fa fa-upload mr-1"></i> Upload Commission Invoice';
+          }
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+  </script>
+  ` : ''}
 </body>
 </html>`;
 

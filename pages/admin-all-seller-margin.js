@@ -103,7 +103,7 @@ module.exports = function createAdminAllSellerMarginPage({ db, formatMinorUnits,
              o.operator_name, o.service_type, o.operator_code as admin_op_code,
              m.circle_name, m.amount_type, m.amount_min_minor, m.amount_max_minor,
              m.commission_percent, m.limit_minor, m.limit_used_minor, m.limit_type,
-             m.with_gst, m.is_active, m.is_admin_approved, m.is_roffer, m.operator_code, m.txn_per_minute, m.created_at, m.updated_at
+             m.with_gst, COALESCE(m.gst_type, u.gst_type) AS gst_type, m.is_active, m.is_admin_approved, m.is_roffer, m.operator_code, m.txn_per_minute, m.created_at, m.updated_at
       FROM seller_margin_settings m
       JOIN users u ON u.id = m.user_id
       JOIN operator_definitions o ON o.id = m.operator_id
@@ -138,6 +138,7 @@ module.exports = function createAdminAllSellerMarginPage({ db, formatMinorUnits,
       'Limit Used (INR)',
       'Limit Type',
       'Txn Per Min',
+      'GST Type',
       'GST Included',
       'R-Offer',
       'User Status',
@@ -176,6 +177,7 @@ module.exports = function createAdminAllSellerMarginPage({ db, formatMinorUnits,
         `"${formatMinorUnits(row.limit_used_minor || 0)}"`,
         `"${row.limit_type || 'daily'}"`,
         `"${row.txn_per_minute != null && Number(row.txn_per_minute) > 0 ? row.txn_per_minute : 'Unlimited'}"`,
+        `"${row.gst_type || 'Not Set'}"`,
         `"${row.with_gst ? 'Yes' : 'No'}"`,
         `"${row.is_roffer || 'all'}"`,
         `"${row.is_active ? 'ON' : 'OFF'}"`,
@@ -206,7 +208,7 @@ module.exports = function createAdminAllSellerMarginPage({ db, formatMinorUnits,
              o.id as operator_id, o.operator_name, o.service_type, o.operator_code as admin_op_code,
              m.circle_name, m.amount_type, m.amount_min_minor, m.amount_max_minor,
              m.commission_percent, m.limit_minor, m.limit_used_minor, m.limit_type,
-             m.with_gst, m.is_active, m.is_admin_approved, m.is_roffer, m.operator_code, m.txn_per_minute, m.created_at, m.updated_at
+             m.with_gst, COALESCE(m.gst_type, u.gst_type) AS gst_type, m.is_active, m.is_admin_approved, m.is_roffer, m.operator_code, m.txn_per_minute, m.created_at, m.updated_at
       FROM seller_margin_settings m
       JOIN users u ON u.id = m.user_id
       JOIN operator_definitions o ON o.id = m.operator_id
@@ -287,7 +289,7 @@ module.exports = function createAdminAllSellerMarginPage({ db, formatMinorUnits,
           </td>
           <td>
             <div class="small">R-Offer: <span class="badge badge-light border">${escapeHtml(row.is_roffer || 'all')}</span></div>
-            <div class="small text-muted">GST: ${row.with_gst ? '<span class="text-success font-weight-bold">Yes</span>' : 'No'}</div>
+            <div class="small text-muted">GST Type: <span class="badge ${row.gst_type === 'P2A' ? 'badge-primary' : (row.gst_type === 'P2P' ? 'badge-info' : 'badge-warning')}">${escapeHtml(row.gst_type || 'Not Set')}</span></div>
             <div class="small text-muted">Txn/Min: ${row.txn_per_minute != null && Number(row.txn_per_minute) > 0 ? `<span class="badge badge-warning text-dark font-weight-bold">${Number(row.txn_per_minute)}/min</span>` : '<span class="text-muted">Unlimited</span>'}</div>
           </td>
           <td class="text-center">

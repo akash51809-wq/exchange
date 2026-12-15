@@ -82,6 +82,8 @@ const createUserSellerSalesPendingPage = require('./pages/user-seller-sales-pend
 const createUserReportAccountStatementPage = require('./pages/user-report-account-statement');
 const createUserInvoicePages = require('./pages/user-invoice');
 const createAdminInvoicePage = require('./pages/admin-invoice');
+const createUserLeanWalletPage = require('./pages/user-lean-wallet');
+const createAdminLeanWalletPage = require('./pages/admin-lean-wallet');
 const createAdminRechargeReportPage = require('./pages/admin-recharge-report');
 const createAdminEarningPage = require('./pages/admin-earning');
 const createAdminRefundReportPage = require('./pages/admin-refund-report');
@@ -112,6 +114,7 @@ const createAdminDashboardPage = require('./pages/admin-dashboard');
 const { checkAndDeactivateInactiveUsers } = require('./lib/user-inactivity-service');
 const {
   calculateGstAmounts,
+  calculateCommissionReverseGstAmounts,
   syncMonthlyInvoices,
   getLastMonthYear,
 } = require('./lib/invoice-utils');
@@ -141,6 +144,13 @@ const {
   holdDisputeLien,
   releaseDisputeLien,
   applyDisputeRefundPenalty,
+  getP2aMarginSettings,
+  getIstMonthYear,
+  holdP2aSellerRedeemGst,
+  releasePayoutP2aGstHold,
+  holdP2aBuyerBillingGst,
+  releaseOrderP2aBuyerGstHold,
+  releaseMonthP2aGstHolds,
 } = require('./lib/wallet-helper');
 const createFrontLandingPage = require('./pages/front-landing-page');
 const { getDefaultLogoSvg, getDefaultFaviconSvg, getDefaultDashboardBannerSvg } = require('./lib/default-brand-assets');
@@ -149,6 +159,7 @@ const createSystemChartPage = require('./pages/system-chart');
 const { sendNotFoundPage } = require('./pages/not-found');
 const createUserSettingIpPage = require('./pages/user-setting-ip');
 const createUserSettingCallbackPage = require('./pages/user-setting-callback');
+const createUserSettingPage = require('./pages/user-setting');
 const { createEmergencyLockService } = require('./lib/emergency-lock');
 const createAdminEmergencyLockPage = require('./pages/admin-emergency-lock');
 
@@ -270,6 +281,7 @@ const {
   handleBuyerOperators,
   handleBuyerOperatorLookup,
   handleGetCredentials,
+  clearMarginDiffCache,
 } = createBuyerApiService({ db, formatMinorUnits, encryptMobile, decryptMobile, decryptSellerApiConfig, decryptServiceConfig, fetchOperatorLookup, sendJson, httpError, getEmergencyLockSettings: emergencyLockService.getEmergencyLockSettings });
 const {
   sendAdminEmergencyLockPage,
@@ -320,8 +332,10 @@ const { sendUserBuyerOperatorWisePurchasePage } = createUserBuyerOperatorWisePur
 const { sendUserSellerOperatorWiseSalePage } = createUserSellerOperatorWiseSalePage({ db, formatMinorUnits });
 const { sendUserSellerSalesPendingPage } = createUserSellerSalesPendingPage({ db, formatMinorUnits, decryptMobile });
 const { sendUserReportAccountStatementPage } = createUserReportAccountStatementPage({ db, formatMinorUnits });
-const { sendUserInvoicePage } = createUserInvoicePages({ db, formatMinorUnits });
-const { sendAdminInvoicePage } = createAdminInvoicePage({ db, formatMinorUnits });
+const { sendUserInvoicePage } = createUserInvoicePages({ db, formatMinorUnits, decryptServiceConfig });
+const { sendAdminInvoicePage } = createAdminInvoicePage({ db, formatMinorUnits, decryptServiceConfig });
+const { sendUserLeanWalletPage } = createUserLeanWalletPage({ db, formatMinorUnits });
+const { sendAdminLeanWalletPage, handleAdminCreateLeanHold, handleAdminReleaseLeanHold } = createAdminLeanWalletPage({ db, formatMinorUnits, readJson, checkSameOrigin, sendJson, httpError });
 const {
   sendAdminRechargeReportPage,
   sendAdminPendingRechargeReportPage,
@@ -337,6 +351,7 @@ const {
   db,
   formatMinorUnits,
   decryptMobile,
+  decryptServiceConfig,
   sendJson,
   httpError,
 });
@@ -524,6 +539,7 @@ const { sendFrontLandingPage, getWebsiteSettings } = createFrontLandingPage({
 });
 const { sendUserSettingIpPage } = createUserSettingIpPage({ db, decryptMobile, getGeneralSettings });
 const { sendUserSettingCallbackPage } = createUserSettingCallbackPage({ db, decryptMobile });
+const { sendUserSettingPage, handleSaveUserGstType } = createUserSettingPage({ db, readJson, checkSameOrigin, sendJson, httpError });
 const { sendUserIntegrationRequestPage } = createUserIntegrationRequestPage({ db });
 const { sendSystemChartPage } = createSystemChartPage();
 const { sendAdminDashboardPage } = createAdminDashboardPage({
@@ -575,6 +591,7 @@ const DATABASE_SCHEMA = `
   ALTER TABLE users ADD COLUMN IF NOT EXISTS business_name TEXT;
   ALTER TABLE users ADD COLUMN IF NOT EXISTS api_token TEXT;
   ALTER TABLE users ADD COLUMN IF NOT EXISTS callback_url TEXT;
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS gst_type TEXT;
   UPDATE users SET api_token = 'tok_' || replace(gen_random_uuid()::text, '-', '') WHERE api_token IS NULL;
   CREATE UNIQUE INDEX IF NOT EXISTS users_api_token_unique ON users (api_token) WHERE api_token IS NOT NULL;
   CREATE UNIQUE INDEX IF NOT EXISTS users_username_lower_unique ON users (lower(username));
@@ -645,6 +662,35 @@ const DATABASE_SCHEMA = `
     ON CONFLICT (user_id, currency) DO NOTHING;
   ALTER TABLE wallets ADD COLUMN IF NOT EXISTS buyer_balance_minor BIGINT NOT NULL DEFAULT 0 CHECK (buyer_balance_minor >= 0);
   ALTER TABLE wallets ADD COLUMN IF NOT EXISTS seller_balance_minor BIGINT NOT NULL DEFAULT 0 CHECK (seller_balance_minor >= 0);
+  ALTER TABLE wallets ADD COLUMN IF NOT EXISTS lien_balance_minor BIGINT NOT NULL DEFAULT 0 CHECK (lien_balance_minor >= 0);
+  ALTER TABLE wallets ADD COLUMN IF NOT EXISTS lean_balance_minor BIGINT NOT NULL DEFAULT 0 CHECK (lean_balance_minor >= 0);
+  UPDATE wallets SET lean_balance_minor = GREATEST(0, COALESCE(lien_balance_minor, 0)) WHERE lean_balance_minor = 0 AND lien_balance_minor > 0;
+
+  CREATE TABLE IF NOT EXISTS lean_wallet_holds (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    wallet_scope TEXT NOT NULL DEFAULT 'seller' CHECK (wallet_scope IN ('buyer', 'seller', 'general')),
+    hold_type TEXT NOT NULL CHECK (hold_type IN ('p2a_seller_gst', 'p2a_buyer_gst', 'admin_hold', 'dispute', 'refund_penalty')),
+    reference_type TEXT,
+    reference_id UUID,
+    month_year TEXT,
+    base_amount_minor BIGINT NOT NULL DEFAULT 0,
+    commission_percent NUMERIC(7,4) NOT NULL DEFAULT 0,
+    commission_minor BIGINT NOT NULL DEFAULT 0,
+    taxable_minor BIGINT NOT NULL DEFAULT 0,
+    gst_minor BIGINT NOT NULL DEFAULT 0,
+    tds_minor BIGINT NOT NULL DEFAULT 0,
+    amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'released', 'deducted')),
+    release_note TEXT,
+    released_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    released_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  CREATE INDEX IF NOT EXISTS idx_lean_wallet_holds_user_status ON lean_wallet_holds(user_id, status);
+  CREATE INDEX IF NOT EXISTS idx_lean_wallet_holds_ref ON lean_wallet_holds(reference_type, reference_id);
+  CREATE INDEX IF NOT EXISTS idx_lean_wallet_holds_month ON lean_wallet_holds(user_id, hold_type, month_year);
 
   CREATE TABLE IF NOT EXISTS wallet_entries (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -838,6 +884,7 @@ const DATABASE_SCHEMA = `
     )
   );
   ALTER TABLE seller_margin_settings ADD COLUMN IF NOT EXISTS txn_per_minute INT;
+  ALTER TABLE seller_margin_settings ADD COLUMN IF NOT EXISTS gst_type TEXT;
   CREATE INDEX IF NOT EXISTS seller_margin_user_created_idx ON seller_margin_settings (user_id, created_at DESC) WHERE deleted_at IS NULL;
   CREATE INDEX IF NOT EXISTS seller_margin_user_active_idx ON seller_margin_settings (user_id, is_active) WHERE deleted_at IS NULL;
 
@@ -869,6 +916,7 @@ const DATABASE_SCHEMA = `
       (amount_type = 'fixed' AND amount_min_minor IS NOT NULL AND amount_min_minor >= 0 AND amount_max_minor = amount_min_minor)
     )
   );
+  ALTER TABLE buyer_margin_settings ADD COLUMN IF NOT EXISTS gst_type TEXT;
   CREATE INDEX IF NOT EXISTS buyer_margin_user_created_idx ON buyer_margin_settings (user_id, created_at DESC) WHERE deleted_at IS NULL;
   CREATE INDEX IF NOT EXISTS buyer_margin_user_active_idx ON buyer_margin_settings (user_id, is_active) WHERE deleted_at IS NULL;
 
@@ -954,6 +1002,9 @@ const DATABASE_SCHEMA = `
   ALTER TABLE recharge_orders ADD COLUMN IF NOT EXISTS request_received_at TIMESTAMPTZ;
   ALTER TABLE recharge_orders ADD COLUMN IF NOT EXISTS response_at TIMESTAMPTZ;
   ALTER TABLE recharge_orders ADD COLUMN IF NOT EXISTS duration_ms INT;
+  ALTER TABLE recharge_orders ADD COLUMN IF NOT EXISTS gst_type TEXT;
+  ALTER TABLE recharge_orders ADD COLUMN IF NOT EXISTS p2a_buyer_comm_minor BIGINT NOT NULL DEFAULT 0;
+  ALTER TABLE recharge_orders ADD COLUMN IF NOT EXISTS p2a_buyer_gst_hold_minor BIGINT NOT NULL DEFAULT 0;
 
   CREATE INDEX IF NOT EXISTS idx_recharge_orders_seller_created ON recharge_orders (seller_user_id, created_at DESC) WHERE seller_user_id IS NOT NULL;
   CREATE INDEX IF NOT EXISTS idx_recharge_orders_operator_created ON recharge_orders (operator_id, created_at DESC) WHERE operator_id IS NOT NULL;
@@ -1034,6 +1085,12 @@ const DATABASE_SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS payout_requests_user_idx ON payout_requests (user_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS payout_requests_status_idx ON payout_requests (status, created_at DESC);
+  ALTER TABLE payout_requests ADD COLUMN IF NOT EXISTS gst_type TEXT;
+  ALTER TABLE payout_requests ADD COLUMN IF NOT EXISTS p2a_commission_percent NUMERIC(7,4) DEFAULT 0;
+  ALTER TABLE payout_requests ADD COLUMN IF NOT EXISTS p2a_commission_minor BIGINT NOT NULL DEFAULT 0;
+  ALTER TABLE payout_requests ADD COLUMN IF NOT EXISTS p2a_taxable_minor BIGINT NOT NULL DEFAULT 0;
+  ALTER TABLE payout_requests ADD COLUMN IF NOT EXISTS p2a_gst_hold_minor BIGINT NOT NULL DEFAULT 0;
+  ALTER TABLE payout_requests ADD COLUMN IF NOT EXISTS p2a_tds_minor BIGINT NOT NULL DEFAULT 0;
 
   CREATE TABLE IF NOT EXISTS user_whitelisted_ips (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1070,6 +1127,35 @@ const DATABASE_SCHEMA = `
   ALTER TABLE seller_gst_invoices ADD COLUMN IF NOT EXISTS sgst_amount_minor BIGINT NOT NULL DEFAULT 0;
   ALTER TABLE seller_gst_invoices ADD COLUMN IF NOT EXISTS igst_amount_minor BIGINT NOT NULL DEFAULT 0;
   ALTER TABLE seller_gst_invoices ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ;
+  ALTER TABLE seller_gst_invoices ADD COLUMN IF NOT EXISTS gst_type TEXT;
+  ALTER TABLE seller_gst_invoices ADD COLUMN IF NOT EXISTS commission_percent NUMERIC(7,4) DEFAULT 0;
+  ALTER TABLE seller_gst_invoices ADD COLUMN IF NOT EXISTS commission_amount_minor BIGINT NOT NULL DEFAULT 0;
+  ALTER TABLE seller_gst_invoices ADD COLUMN IF NOT EXISTS tds_amount_minor BIGINT NOT NULL DEFAULT 0;
+
+  CREATE TABLE IF NOT EXISTS buyer_commission_invoices (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    month_year TEXT NOT NULL,
+    gst_type TEXT DEFAULT 'P2A',
+    billing_amount_minor BIGINT NOT NULL DEFAULT 0,
+    commission_percent NUMERIC(7,4) NOT NULL DEFAULT 0,
+    commission_amount_minor BIGINT NOT NULL DEFAULT 0,
+    taxable_amount_minor BIGINT NOT NULL DEFAULT 0,
+    cgst_amount_minor BIGINT NOT NULL DEFAULT 0,
+    sgst_amount_minor BIGINT NOT NULL DEFAULT 0,
+    igst_amount_minor BIGINT NOT NULL DEFAULT 0,
+    total_gst_minor BIGINT NOT NULL DEFAULT 0,
+    file_name TEXT,
+    file_mime TEXT,
+    file_data BYTEA,
+    status TEXT NOT NULL DEFAULT 'pending',
+    approved_at TIMESTAMPTZ,
+    approved_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (user_id, month_year)
+  );
+  CREATE INDEX IF NOT EXISTS buyer_commission_invoices_user_idx ON buyer_commission_invoices (user_id, month_year);
 
   CREATE TABLE IF NOT EXISTS buyer_gst_invoices (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1933,6 +2019,11 @@ async function registerUser(request, response) {
     throw httpError('State and City are required.', 400);
   }
 
+  const gstType = String(input.gstType || input.gst_type || '').trim().toUpperCase();
+  if (!['P2A', 'P2P'].includes(gstType)) {
+    throw httpError('Please select Account / GST Type (P2A or P2P).', 400);
+  }
+
   const waOtp = String(input.whatsappOtp || input.otp || '').trim();
   const emailOtp = String(input.emailOtp || '').trim();
 
@@ -2013,15 +2104,15 @@ async function registerUser(request, response) {
     });
 
     const created = await client.query(
-      `INSERT INTO users (username, name, business_name, email, phone_ciphertext, phone_lookup_hash, address, pincode, state, city, password_hash, role, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'user', 'active') RETURNING id`,
-      [userId, businessName, businessName, email, encryptMobile(mobile), phoneHash, address, pincode, state, city, passwordHash],
+      `INSERT INTO users (username, name, business_name, email, phone_ciphertext, phone_lookup_hash, address, pincode, state, city, gst_type, password_hash, role, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'user', 'active') RETURNING id`,
+      [userId, businessName, businessName, email, encryptMobile(mobile), phoneHash, address, pincode, state, city, gstType, passwordHash],
     );
 
     await client.query("INSERT INTO wallets (user_id, currency) VALUES ($1, 'INR')", [created.rows[0].id]);
     await client.query('UPDATE otp_challenges SET consumed_at = now() WHERE phone_lookup_hash IN ($1, $2)', [phoneHash, emailHash]);
     await client.query('COMMIT');
-    credentials = { userId, password, businessName, email, mobile, address, pincode, state, city };
+    credentials = { userId, password, businessName, email, mobile, address, pincode, state, city, gstType };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;
@@ -2056,6 +2147,7 @@ async function registerUser(request, response) {
       `🎉 *Welcome to Exchange Portal!*\n\n` +
       `Your account has been created successfully.\n\n` +
       `🏢 *Company Name:* ${credentials.businessName}\n` +
+      `🏷️ *GST Type:* ${credentials.gstType}\n` +
       `👤 *User ID (Mobile):* ${credentials.userId}\n` +
       `🔑 *Password:* ${credentials.password}\n` +
       `📍 *Address:* ${credentials.address}, ${credentials.city}, ${credentials.state} - ${credentials.pincode}\n\n` +
@@ -2093,6 +2185,7 @@ async function registerUser(request, response) {
                 <tr><td style="padding: 6px 0; color: #64748b; width: 140px;"><strong>User ID (Mobile):</strong></td><td style="color: #0f172a; font-weight: bold; font-family: monospace; font-size: 16px;">${credentials.userId}</td></tr>
                 <tr><td style="padding: 6px 0; color: #64748b;"><strong>Password:</strong></td><td style="color: #0f172a; font-weight: bold; font-family: monospace; font-size: 16px;">${credentials.password}</td></tr>
                 <tr><td style="padding: 6px 0; color: #64748b;"><strong>Company Name:</strong></td><td style="color: #0f172a;">${escapeHtml(credentials.businessName)}</td></tr>
+                <tr><td style="padding: 6px 0; color: #64748b;"><strong>GST Type:</strong></td><td style="color: #0f172a; font-weight: bold;">${escapeHtml(credentials.gstType)}</td></tr>
                 <tr><td style="padding: 6px 0; color: #64748b;"><strong>Address (GST):</strong></td><td style="color: #0f172a;">${escapeHtml(credentials.address)}, ${escapeHtml(credentials.city)}, ${escapeHtml(credentials.state)} - ${escapeHtml(credentials.pincode)}</td></tr>
               </table>
             </div>
@@ -2114,6 +2207,7 @@ async function registerUser(request, response) {
     message: 'Account created successfully! Your User ID and password have been sent to your WhatsApp and Email.',
     userId: credentials.userId,
     companyName: credentials.businessName,
+    gstType: credentials.gstType,
     redirect: '/user/login?userId=' + encodeURIComponent(credentials.userId),
   });
 }
@@ -2182,7 +2276,7 @@ async function getSession(request) {
   if (cachedUser) return cachedUser;
 
   const result = await db.query(
-    `SELECT u.id, u.username, u.name, u.role, s.impersonated_by FROM user_sessions s
+    `SELECT u.id, u.username, u.name, u.role, u.gst_type, u.state, s.impersonated_by FROM user_sessions s
      JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now() AND (u.status = 'active' OR s.impersonated_by IS NOT NULL) AND u.deleted_at IS NULL`,
     [tokenHash],
@@ -3373,6 +3467,12 @@ async function updateManagedUser(request, response, userId) {
   const email = emailInput || null;
   const address = String(input.address || '').trim();
   const parentInput = String(input.parentUser || '').trim();
+  const hasGstTypeField = Object.prototype.hasOwnProperty.call(input, 'gstType');
+  const gstTypeRaw = hasGstTypeField ? String(input.gstType || '').trim().toUpperCase() : undefined;
+  if (hasGstTypeField && gstTypeRaw && !['P2A', 'P2P'].includes(gstTypeRaw)) {
+    throw httpError('GST Type must be P2A or P2P.', 400);
+  }
+  const gstTypeVal = hasGstTypeField ? (gstTypeRaw || null) : undefined;
   if (name.length < 2 || name.length > 80) throw httpError('Name must be between 2 and 80 characters.', 400);
   if (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) throw httpError('Please enter a valid email address.', 400);
   if (address.length > 300) throw httpError('Address cannot exceed 300 characters.', 400);
@@ -3398,17 +3498,28 @@ async function updateManagedUser(request, response, userId) {
   }
   let result;
   try {
-    result = await db.query(
-      `UPDATE users SET name=$2, email=$3, phone_ciphertext=$4, phone_lookup_hash=$5,
-         address=$6, parent_user_id=$7, updated_at=now()
-       WHERE id=$1 AND role='user' AND deleted_at IS NULL RETURNING id`,
-      [userId, name, email, encryptMobile(mobile), lookupMobile(mobile), address || null, parentId],
-    );
+    result = hasGstTypeField
+      ? await db.query(
+          `UPDATE users SET name=$2, email=$3, phone_ciphertext=$4, phone_lookup_hash=$5,
+             address=$6, parent_user_id=$7, gst_type=$8, updated_at=now()
+           WHERE id=$1 AND role='user' AND deleted_at IS NULL RETURNING id, gst_type`,
+          [userId, name, email, encryptMobile(mobile), lookupMobile(mobile), address || null, parentId, gstTypeVal],
+        )
+      : await db.query(
+          `UPDATE users SET name=$2, email=$3, phone_ciphertext=$4, phone_lookup_hash=$5,
+             address=$6, parent_user_id=$7, updated_at=now()
+           WHERE id=$1 AND role='user' AND deleted_at IS NULL RETURNING id, gst_type`,
+          [userId, name, email, encryptMobile(mobile), lookupMobile(mobile), address || null, parentId],
+        );
   } catch (error) {
     if (error.code === '23505') throw httpError('This mobile or email is already in use by another account.', 409);
     throw error;
   }
   if (!result.rowCount) throw httpError('User not found.', 404);
+  if (hasGstTypeField && gstTypeVal) {
+    await db.query('UPDATE buyer_margin_settings SET gst_type = $2, updated_at = now() WHERE user_id = $1 AND deleted_at IS NULL', [userId, gstTypeVal]).catch(() => {});
+    await db.query('UPDATE seller_margin_settings SET gst_type = $2, updated_at = now() WHERE user_id = $1 AND deleted_at IS NULL', [userId, gstTypeVal]).catch(() => {});
+  }
   await db.query(
     'INSERT INTO admin_audit_logs (admin_user_id, action, target_type, target_id, details) VALUES ($1,$2,$3,$4,$5)',
     [admin.id, 'user_updated', 'user', userId, { emailChanged: true, mobileChanged: true, addressChanged: true, parentChanged: true }],
@@ -4115,6 +4226,8 @@ const AUTH_CLIENT_JS = `
       const state = byId('signup-state') ? byId('signup-state').value.trim() : '';
       const city = byId('signup-city') ? byId('signup-city').value.trim() : '';
       const country = byId('signup-country') ? byId('signup-country').value.trim() : 'India';
+      const gstTypeChecked = signupForm.querySelector('input[name="signup-gst-type"]:checked');
+      const gstType = gstTypeChecked ? String(gstTypeChecked.value || '').trim().toUpperCase() : '';
 
       if (!companyName) {
         message('Please enter Company Name.', true);
@@ -4155,6 +4268,10 @@ const AUTH_CLIENT_JS = `
         message('State and City are required.', true);
         return;
       }
+      if (gstType !== 'P2A' && gstType !== 'P2P') {
+        message('Please select Account / GST Type (P2A or P2P).', true);
+        return;
+      }
 
       if (submitBtn) {
         submitBtn.disabled = true;
@@ -4177,6 +4294,7 @@ const AUTH_CLIENT_JS = `
           state,
           city,
           country,
+          gstType,
         });
         signupForm.hidden = true;
         signupForm.style.display = 'none';
@@ -4186,6 +4304,7 @@ const AUTH_CLIENT_JS = `
           credentials.style.display = 'block';
         }
         if (byId('created-company-name')) byId('created-company-name').textContent = result.companyName || companyName;
+        if (byId('created-gst-type')) byId('created-gst-type').textContent = result.gstType || gstType;
         if (byId('created-user-id')) byId('created-user-id').textContent = result.userId;
         if (byId('created-password')) byId('created-password').innerHTML = '<span class="text-success"><i class="fa fa-lock mr-1"></i> Sent on WhatsApp and Email</span>';
         if (byId('credentials-warning')) byId('credentials-warning').textContent = result.message;
@@ -4577,6 +4696,20 @@ async function handleRequest(request, response) {
                   [order.seller_user_id, sCreditMinor, order.id, `cb_seller_cred_${order.id}`, `Recharge Sale Credit (${order.mobile_number || ''})`],
                 );
               }
+            }
+
+            // P2A Buyer Billing GST hold when pending recharge confirms as successful
+            const bMetaRes = await db.query('SELECT gst_type, state FROM users WHERE id = $1', [order.user_id]).catch(() => ({ rows: [] }));
+            const bMeta = bMetaRes.rows[0] || {};
+            if ((order.gst_type || bMeta.gst_type) === 'P2A') {
+              await holdP2aBuyerBillingGst(db, {
+                userId: order.user_id,
+                orderId: order.id,
+                billingAmountMinor: order.amount_minor,
+                createdAt: order.created_at || new Date(),
+                decryptServiceConfig,
+                userState: bMeta.state || '',
+              }).catch(() => {});
             }
           }
 
@@ -5171,6 +5304,8 @@ async function handleRequest(request, response) {
           await sendUserInvoicePage(session, 'buyer-commission', response, url.searchParams);
         } else if (url.pathname === '/invoice/seller-commission-invoice') {
           await sendUserInvoicePage(session, 'seller-commission', response, url.searchParams);
+        } else if (url.pathname === '/setting' || url.pathname === '/user/setting' || url.pathname === '/setting/gst-type') {
+          await sendUserSettingPage(session, response);
         } else if (url.pathname === '/setting/ip-setting') {
           await sendUserSettingIpPage(session, response);
         } else if (url.pathname === '/setting/add-callback') {
@@ -5179,6 +5314,8 @@ async function handleRequest(request, response) {
           await sendUserAvailableStockPage(session, response, url.searchParams);
         } else if (url.pathname === '/account/wallet-exchange' || url.pathname === '/user/account/wallet-exchange') {
           await sendUserWalletExchangePage(session, response);
+        } else if (url.pathname === '/wallet/lean' || url.pathname === '/account/lean-wallet' || url.pathname === '/user/lean-wallet') {
+          await sendUserLeanWalletPage(session, response, url.searchParams);
         } else if (url.pathname === '/help/integration-requests' || url.pathname === '/user/help/integration-requests') {
           await sendUserIntegrationRequestPage(session, response);
         } else if (url.pathname === '/kyc' || url.pathname === '/setting/kyc' || url.pathname === '/user/kyc') {
@@ -5271,6 +5408,14 @@ async function handleRequest(request, response) {
         if (!admin) throw httpError('login required', 401);
         if (admin.role !== 'admin') throw httpError('admin access required', 403);
         await sendAdminWalletExchangePage(admin, response, url.searchParams);
+        statusCode = 200;
+        return;
+      }
+      if (url.pathname === '/admin/payment/lean-wallet') {
+        const admin = await getSession(request);
+        if (!admin) throw httpError('login required', 401);
+        if (admin.role !== 'admin') throw httpError('admin access required', 403);
+        await sendAdminLeanWalletPage(admin, response, url.searchParams);
         statusCode = 200;
         return;
       }
@@ -5492,6 +5637,53 @@ async function handleRequest(request, response) {
         response.writeHead(200, {
           'content-type': file.file_mime || 'application/pdf',
           'content-disposition': `inline; filename="${encodeURIComponent(file.file_name || 'invoice')}"`,
+          'content-length': file.file_data.length,
+          'cache-control': 'private, max-age=3600',
+        });
+        response.end(file.file_data);
+        statusCode = 200;
+        return;
+      }
+      if (url.pathname === '/api/user/commission-invoices/download') {
+        const user = await getSession(request);
+        if (!user) throw httpError('login required', 401);
+        const month = String(url.searchParams.get('month') || '').trim();
+        if (!month) throw httpError('Month parameter required', 400);
+        const res = await db.query(
+          'SELECT file_name, file_mime, file_data FROM buyer_commission_invoices WHERE user_id = $1 AND month_year = $2',
+          [user.id, month],
+        );
+        if (!res.rowCount || !res.rows[0].file_data) {
+          throw httpError('Commission invoice file not found.', 404);
+        }
+        const file = res.rows[0];
+        response.writeHead(200, {
+          'content-type': file.file_mime || 'application/pdf',
+          'content-disposition': `inline; filename="${encodeURIComponent(file.file_name || 'commission-invoice')}"`,
+          'content-length': file.file_data.length,
+          'cache-control': 'private, max-age=3600',
+        });
+        response.end(file.file_data);
+        statusCode = 200;
+        return;
+      }
+      if (url.pathname === '/api/admin/commission-invoices/download') {
+        const admin = await getSession(request);
+        if (!admin) throw httpError('login required', 401);
+        if (admin.role !== 'admin') throw httpError('admin access required', 403);
+        const invoiceId = String(url.searchParams.get('id') || '').trim();
+        if (!invoiceId) throw httpError('Invoice ID required', 400);
+        const res = await db.query(
+          'SELECT file_name, file_mime, file_data FROM buyer_commission_invoices WHERE id = $1',
+          [invoiceId],
+        );
+        if (!res.rowCount || !res.rows[0].file_data) {
+          throw httpError('Commission invoice file not found.', 404);
+        }
+        const file = res.rows[0];
+        response.writeHead(200, {
+          'content-type': file.file_mime || 'application/pdf',
+          'content-disposition': `inline; filename="${encodeURIComponent(file.file_name || 'commission-invoice')}"`,
           'content-length': file.file_data.length,
           'cache-control': 'private, max-age=3600',
         });
@@ -6541,6 +6733,102 @@ async function handleRequest(request, response) {
         return;
       }
 
+      if (url.pathname === '/api/admin/invoices/seller/release-gst' && request.method === 'POST') {
+        checkSameOrigin(request);
+        const admin = await getSession(request);
+        if (!admin) throw httpError('login required', 401);
+        if (admin.role !== 'admin') throw httpError('admin access required', 403);
+        const body = await readJson(request);
+        const userId = String(body.userId || '').trim();
+        const monthYear = String(body.month || body.monthYear || '').trim();
+        if (!userId) throw httpError('User ID is required.', 400);
+
+        const client = await db.connect();
+        try {
+          await client.query('BEGIN');
+          const releasedMinor = await releaseMonthP2aGstHolds(client, {
+            userId,
+            monthYear: monthYear || null,
+            holdType: 'p2a_seller_gst',
+            releasedBy: admin.id,
+            reason: `Seller GST Input Credit manually released by Admin (${monthYear || 'all'})`,
+          });
+          await client.query('COMMIT');
+          sendJson(response, 200, {
+            ok: true,
+            releasedMinor: releasedMinor.toString(),
+            message: `Released ₹${(Number(releasedMinor) / 100).toFixed(2)} Seller GST hold from Lean Wallet.`,
+          });
+        } catch (err) {
+          await client.query('ROLLBACK').catch(() => {});
+          throw err;
+        } finally {
+          client.release();
+        }
+        statusCode = 200;
+        return;
+      }
+
+      if (url.pathname === '/api/admin/invoices/buyer-commission/approve' && request.method === 'POST') {
+        checkSameOrigin(request);
+        const admin = await getSession(request);
+        if (!admin) throw httpError('login required', 401);
+        if (admin.role !== 'admin') throw httpError('admin access required', 403);
+        const body = await readJson(request);
+        const id = String(body.id || '').trim();
+        if (!id) throw httpError('Commission invoice ID is required.', 400);
+
+        const client = await db.connect();
+        try {
+          await client.query('BEGIN');
+          const invRes = await client.query(
+            `UPDATE buyer_commission_invoices
+             SET status = 'approved', approved_at = now(), approved_by = $2, updated_at = now()
+             WHERE id = $1
+             RETURNING id, user_id, month_year`,
+            [id, admin.id],
+          );
+          if (!invRes.rowCount) throw httpError('Buyer commission invoice not found.', 404);
+          const inv = invRes.rows[0];
+          const releasedMinor = await releaseMonthP2aGstHolds(client, {
+            userId: inv.user_id,
+            monthYear: inv.month_year,
+            holdType: 'p2a_buyer_gst',
+            releasedBy: admin.id,
+            reason: `Buyer Commission Invoice approved for ${inv.month_year}`,
+          });
+          await client.query('COMMIT');
+          sendJson(response, 200, {
+            success: true,
+            releasedMinor: releasedMinor.toString(),
+            message: `Buyer commission invoice approved and ₹${(Number(releasedMinor) / 100).toFixed(2)} GST hold released from Lean Wallet.`,
+          });
+        } catch (err) {
+          await client.query('ROLLBACK').catch(() => {});
+          throw err;
+        } finally {
+          client.release();
+        }
+        statusCode = 200;
+        return;
+      }
+
+      if (url.pathname === '/api/admin/lean-wallet/hold' && request.method === 'POST') {
+        const admin = await getSession(request);
+        if (!admin) throw httpError('login required', 401);
+        await handleAdminCreateLeanHold(request, response, admin);
+        statusCode = response.statusCode || 200;
+        return;
+      }
+
+      if (url.pathname === '/api/admin/lean-wallet/release' && request.method === 'POST') {
+        const admin = await getSession(request);
+        if (!admin) throw httpError('login required', 401);
+        await handleAdminReleaseLeanHold(request, response, admin);
+        statusCode = response.statusCode || 200;
+        return;
+      }
+
       if (url.pathname === '/api/admin/invoices/buyer/approve' && request.method === 'POST') {
         checkSameOrigin(request);
         const admin = await getSession(request);
@@ -6940,6 +7228,7 @@ async function handleRequest(request, response) {
         if (admin.role !== 'admin') throw httpError('admin access required', 403);
         const input = await readJson(request);
         await handleSaveMarginDifferenceSettings(request, response, input);
+        clearMarginDiffCache();
         statusCode = response.statusCode || 200;
         return;
       }
@@ -7614,6 +7903,11 @@ async function handleRequest(request, response) {
               reason: note,
             }).catch(() => {});
           }
+          await releaseOrderP2aBuyerGstHold(client, {
+            orderId: order.id,
+            releasedBy: session.id,
+            reason: note || 'Order refunded / reversed',
+          }).catch(() => {});
 
           await client.query('COMMIT');
           if (order.seller_api_id) {
@@ -7747,6 +8041,11 @@ async function handleRequest(request, response) {
               reason: note,
             }).catch(() => {});
           }
+          await releaseOrderP2aBuyerGstHold(client, {
+            orderId: order.id,
+            releasedBy: admin.id,
+            reason: note || 'Order refunded / reversed',
+          }).catch(() => {});
 
           await client.query('COMMIT');
           if (order.seller_api_id) {
@@ -8108,6 +8407,21 @@ async function handleRequest(request, response) {
             ],
           );
 
+          // P2A Seller Redeem: calculate 18% reverse GST & 2% TDS and hold GST amount in Lean Wallet immediately
+          const uMetaRes = await client.query('SELECT gst_type, state FROM users WHERE id = $1', [user.id]).catch(() => ({ rows: [] }));
+          const uMeta = uMetaRes.rows[0] || {};
+          if (uMeta.gst_type === 'P2A') {
+            const p2aSettings = await getP2aMarginSettings(client, decryptServiceConfig);
+            await holdP2aSellerRedeemGst(client, {
+              userId: user.id,
+              payoutId,
+              redeemAmountMinor: amountMinor,
+              createdAt: new Date(),
+              p2aSettings,
+              userState: uMeta.state || '',
+            });
+          }
+
           await client.query('COMMIT');
 
           // Send redeem_wallet_request_user & redeem_wallet_request_admin notifications
@@ -8341,6 +8655,11 @@ async function handleRequest(request, response) {
                WHERE id = $3`,
               [remark || 'Rejected by Admin', admin.id, payoutId],
             );
+            await releasePayoutP2aGstHold(client, {
+              payoutId,
+              releasedBy: admin.id,
+              reason: 'Payout rejected and refunded',
+            }).catch(() => {});
           }
 
           await client.query('COMMIT');
@@ -8822,6 +9141,15 @@ async function handleRequest(request, response) {
         return;
       }
 
+      if (url.pathname === '/api/user/setting/gst-type' && request.method === 'POST') {
+        checkSameOrigin(request);
+        const session = await getSession(request);
+        if (!session) throw httpError('login required', 401);
+        await handleSaveUserGstType(request, response, session);
+        statusCode = response.statusCode || 200;
+        return;
+      }
+
       if (url.pathname === '/api/user/invoices/upload') {
         checkSameOrigin(request);
         const session = await getSession(request);
@@ -8851,49 +9179,158 @@ async function handleRequest(request, response) {
         const start = new Date(Date.UTC(y, m, 1)).toISOString();
         const end = new Date(Date.UTC(y, m + 1, 1)).toISOString();
 
+        const isP2aSeller = session.gst_type === 'P2A';
+        const p2aSettings = isP2aSeller ? await getP2aMarginSettings(db, decryptServiceConfig) : null;
+        const sellerP2aRate = p2aSettings && p2aSettings.isEnabled !== false ? Number(p2aSettings.p2aSellerMarginPercent || 0) : 0;
+
         const redeemRes = await db.query(
           `SELECT COALESCE(SUM(amount_minor), 0) AS total_redeem_minor
            FROM payout_requests
-           WHERE user_id = $1 AND status = 'success'
+           WHERE user_id = $1 AND status IN (${isP2aSeller && sellerP2aRate > 0 ? "'pending', 'success'" : "'success'"})
              AND created_at >= $2 AND created_at < $3`,
           [session.id, start, end],
         );
         const redeemAmountMinor = BigInt(redeemRes.rows[0]?.total_redeem_minor || 0);
 
-        const gst = calculateGstAmounts(redeemAmountMinor, session.state);
+        if (isP2aSeller && sellerP2aRate > 0) {
+          const calc = calculateCommissionReverseGstAmounts(redeemAmountMinor, sellerP2aRate, 2, session.state || '');
+          await db.query(
+            `INSERT INTO seller_gst_invoices (
+               user_id, month_year, gst_type, redeem_amount_minor, commission_percent,
+               commission_amount_minor, taxable_amount_minor, cgst_amount_minor, sgst_amount_minor,
+               igst_amount_minor, tds_amount_minor, file_name, file_mime, file_data, status, updated_at
+             )
+             VALUES ($1, $2, 'P2A', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'waiting_for_approval', now())
+             ON CONFLICT (user_id, month_year) DO UPDATE SET
+               gst_type = 'P2A',
+               redeem_amount_minor = EXCLUDED.redeem_amount_minor,
+               commission_percent = EXCLUDED.commission_percent,
+               commission_amount_minor = EXCLUDED.commission_amount_minor,
+               taxable_amount_minor = EXCLUDED.taxable_amount_minor,
+               cgst_amount_minor = EXCLUDED.cgst_amount_minor,
+               sgst_amount_minor = EXCLUDED.sgst_amount_minor,
+               igst_amount_minor = EXCLUDED.igst_amount_minor,
+               tds_amount_minor = EXCLUDED.tds_amount_minor,
+               file_name = EXCLUDED.file_name,
+               file_mime = EXCLUDED.file_mime,
+               file_data = EXCLUDED.file_data,
+               status = 'waiting_for_approval',
+               updated_at = now()`,
+            [
+              session.id, month, redeemAmountMinor.toString(), sellerP2aRate,
+              calc.commissionMinor.toString(), calc.taxableMinor.toString(),
+              calc.cgstMinor.toString(), calc.sgstMinor.toString(), calc.igstMinor.toString(),
+              calc.tdsMinor.toString(), fileName, fileMime, fileBuffer,
+            ],
+          );
+        } else {
+          const gst = calculateGstAmounts(redeemAmountMinor, session.state);
+          await db.query(
+            `INSERT INTO seller_gst_invoices (
+               user_id, month_year, gst_type, redeem_amount_minor, taxable_amount_minor,
+               cgst_amount_minor, sgst_amount_minor, igst_amount_minor,
+               file_name, file_mime, file_data, status, updated_at
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'waiting_for_approval', now())
+             ON CONFLICT (user_id, month_year) DO UPDATE SET
+               gst_type = EXCLUDED.gst_type,
+               redeem_amount_minor = EXCLUDED.redeem_amount_minor,
+               taxable_amount_minor = EXCLUDED.taxable_amount_minor,
+               cgst_amount_minor = EXCLUDED.cgst_amount_minor,
+               sgst_amount_minor = EXCLUDED.sgst_amount_minor,
+               igst_amount_minor = EXCLUDED.igst_amount_minor,
+               file_name = EXCLUDED.file_name,
+               file_mime = EXCLUDED.file_mime,
+               file_data = EXCLUDED.file_data,
+               status = 'waiting_for_approval',
+               updated_at = now()`,
+            [
+              session.id,
+              month,
+              session.gst_type || null,
+              redeemAmountMinor.toString(),
+              gst.taxableMinor.toString(),
+              gst.cgstMinor.toString(),
+              gst.sgstMinor.toString(),
+              gst.igstMinor.toString(),
+              fileName,
+              fileMime,
+              fileBuffer,
+            ],
+          );
+        }
+
+        sendJson(response, 200, { ok: true, message: 'GST Invoice uploaded successfully. Sent to Admin for approval.' });
+        statusCode = 200;
+        return;
+      }
+
+      if (url.pathname === '/api/user/commission-invoices/upload') {
+        checkSameOrigin(request);
+        const session = await getSession(request);
+        if (!session) throw httpError('login required', 401);
+
+        const input = await readJson(request, 10_000_000);
+        const month = String(input.month || '').trim();
+        const fileName = String(input.fileName || 'commission-invoice.pdf').trim();
+        const fileMime = String(input.fileMime || 'application/pdf').trim();
+        const fileDataBase64 = String(input.fileData || '').trim();
+
+        if (!month || !/^\d{4}-\d{2}$/.test(month)) {
+          throw httpError('Valid month (YYYY-MM) is required.', 400);
+        }
+        if (!fileDataBase64) {
+          throw httpError('Commission invoice file is required.', 400);
+        }
+        const fileBuffer = Buffer.from(fileDataBase64, 'base64');
+        if (fileBuffer.length > 5 * 1024 * 1024) {
+          throw httpError('File exceeds 5MB size limit.', 400);
+        }
+
+        const [yearStr, monthStr] = month.split('-');
+        const y = parseInt(yearStr, 10);
+        const m = parseInt(monthStr, 10);
+        const start = `${y}-${String(m).padStart(2, '0')}-01 00:00:00+05:30`;
+        const nextM = m === 12 ? 1 : m + 1;
+        const nextY = m === 12 ? y + 1 : y;
+        const end = `${nextY}-${String(nextM).padStart(2, '0')}-01 00:00:00+05:30`;
+
+        const p2aSettings = await getP2aMarginSettings(db, decryptServiceConfig);
+        const buyerRate = p2aSettings && p2aSettings.isEnabled !== false ? Number(p2aSettings.p2aBuyerMarginPercent || 0) : 0;
+
+        const billRes = await db.query(
+          `SELECT COALESCE(SUM(amount_minor), 0) AS total_billing_minor
+           FROM recharge_orders
+           WHERE user_id = $1 AND status = 'successful'
+             AND created_at >= $2 AND created_at < $3`,
+          [session.id, start, end],
+        );
+        const billingMinor = BigInt(billRes.rows[0]?.total_billing_minor || 0);
+        const calc = calculateCommissionReverseGstAmounts(billingMinor, buyerRate, 0, session.state || '');
+
         await db.query(
-          `INSERT INTO seller_gst_invoices (
-             user_id, month_year, redeem_amount_minor, taxable_amount_minor,
-             cgst_amount_minor, sgst_amount_minor, igst_amount_minor,
-             file_name, file_mime, file_data, status, updated_at
+          `INSERT INTO buyer_commission_invoices (
+             user_id, month_year, gst_type, billing_amount_minor, commission_percent,
+             commission_amount_minor, taxable_amount_minor, cgst_amount_minor, sgst_amount_minor,
+             igst_amount_minor, total_gst_minor, file_name, file_mime, file_data, status, updated_at
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'waiting_for_approval', now())
+           VALUES ($1, $2, 'P2A', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'waiting_for_approval', now())
            ON CONFLICT (user_id, month_year) DO UPDATE SET
-             redeem_amount_minor = EXCLUDED.redeem_amount_minor,
-             taxable_amount_minor = EXCLUDED.taxable_amount_minor,
-             cgst_amount_minor = EXCLUDED.cgst_amount_minor,
-             sgst_amount_minor = EXCLUDED.sgst_amount_minor,
-             igst_amount_minor = EXCLUDED.igst_amount_minor,
+             billing_amount_minor = CASE WHEN buyer_commission_invoices.billing_amount_minor > 0 THEN buyer_commission_invoices.billing_amount_minor ELSE EXCLUDED.billing_amount_minor END,
              file_name = EXCLUDED.file_name,
              file_mime = EXCLUDED.file_mime,
              file_data = EXCLUDED.file_data,
              status = 'waiting_for_approval',
              updated_at = now()`,
           [
-            session.id,
-            month,
-            redeemAmountMinor.toString(),
-            gst.taxableMinor.toString(),
-            gst.cgstMinor.toString(),
-            gst.sgstMinor.toString(),
-            gst.igstMinor.toString(),
-            fileName,
-            fileMime,
-            fileBuffer,
+            session.id, month, billingMinor.toString(), buyerRate,
+            calc.commissionMinor.toString(), calc.taxableMinor.toString(),
+            calc.cgstMinor.toString(), calc.sgstMinor.toString(), calc.igstMinor.toString(),
+            calc.totalGstMinor.toString(), fileName, fileMime, fileBuffer,
           ],
         );
 
-        sendJson(response, 200, { ok: true, message: 'GST Invoice uploaded successfully. Sent to Admin for approval.' });
+        sendJson(response, 200, { ok: true, message: 'Buyer Commission Invoice uploaded. Admin approval will release your held GST.' });
         statusCode = 200;
         return;
       }

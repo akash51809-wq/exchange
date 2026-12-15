@@ -39,6 +39,7 @@ const USER_PANEL_MENU = [
     { label: 'Seller Commission Invoice', path: '/invoice/seller-commission-invoice' },
   ] },
   { label: 'Setting', path: '/setting', icon: 'fa fa-cogs', items: [
+    { label: 'GST Type (P2A / P2P)', path: '/user/setting' },
     { label: 'KYC Verification', path: '/kyc' },
     { label: 'IP Setting', path: '/setting/ip-setting' },
     { label: 'Add Callback', path: '/setting/add-callback' },
@@ -57,6 +58,7 @@ function getUserPanelMenu(walletMode = 'single') {
   if (isSeparate) {
     accountItems.push({ label: 'Exchange Wallet Balance', path: '/account/wallet-exchange' });
   }
+  accountItems.push({ label: 'Lean Wallet', path: '/wallet/lean' });
   accountItems.push({ label: 'Account Statement', path: '/report/account-statement' });
 
   return [
@@ -97,6 +99,7 @@ function getUserPanelMenu(walletMode = 'single') {
       { label: 'Seller Commission Invoice', path: '/invoice/seller-commission-invoice' },
     ] },
     { label: 'Setting', path: '/setting', icon: 'fa fa-cogs', items: [
+      { label: 'GST Type (P2A / P2P)', path: '/user/setting' },
       { label: 'KYC Verification', path: '/kyc' },
       { label: 'IP Setting', path: '/setting/ip-setting' },
       { label: 'Add Callback', path: '/setting/add-callback' },
@@ -115,6 +118,10 @@ for (const item of getUserPanelMenu('separate')) {
   if (item.path !== '/dashboard' && item.path !== '#') USER_PANEL_PAGES.set(item.path, { title: item.label, template: templateFor(item.path), path: item.path });
   for (const child of item.items || []) USER_PANEL_PAGES.set(child.path, { title: child.label, template: templateFor(child.path), path: child.path });
 }
+USER_PANEL_PAGES.set('/user/setting', { title: 'Account & GST Type Setting', template: 'setting.html', path: '/user/setting' });
+USER_PANEL_PAGES.set('/setting/gst-type', { title: 'Account & GST Type Setting', template: 'setting.html', path: '/user/setting' });
+USER_PANEL_PAGES.set('/wallet/lean', { title: 'Lean Wallet', template: 'wallet-lean.html', path: '/wallet/lean' });
+USER_PANEL_PAGES.set('/account/lean-wallet', { title: 'Lean Wallet', template: 'wallet-lean.html', path: '/wallet/lean' });
 USER_PANEL_PAGES.set('/kyc', { title: 'KYC Verification', template: 'kyc.html', path: '/kyc' });
 USER_PANEL_PAGES.set('/setting/kyc', { title: 'KYC Verification', template: 'kyc.html', path: '/kyc' });
 USER_PANEL_PAGES.set('/user/setting/error-list', { title: 'API Error & Failure Code List', template: 'setting-error-list.html', path: '/setting/error-list' });

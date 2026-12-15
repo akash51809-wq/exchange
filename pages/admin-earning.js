@@ -60,33 +60,40 @@ module.exports = function createAdminEarningPage({
       if (row.rowCount > 0) {
         const isEnabled = row.rows[0].is_enabled !== false;
         let percent = 0.10;
+        let p2aPercent = 0.10;
+        let p2pPercent = 0.10;
         let description = 'System margin difference deduction (Seller vs Buyer)';
         if (decryptServiceConfig && row.rows[0].config_ciphertext) {
           try {
             const config = decryptServiceConfig(row.rows[0].config_ciphertext);
-            const val = parseFloat(config.marginDifferencePercent ?? config.percent ?? '0.10');
-            if (!isNaN(val)) percent = Math.max(0, val);
+            const fallbackRaw = parseFloat(config.marginDifferencePercent ?? config.percent ?? '0.10');
+            if (!isNaN(fallbackRaw)) percent = Math.max(0, fallbackRaw);
+            const p2aRaw = parseFloat(config.p2aMarginDifferencePercent ?? config.marginDifferencePercent ?? config.percent ?? percent);
+            const p2pRaw = parseFloat(config.p2pMarginDifferencePercent ?? config.marginDifferencePercent ?? config.percent ?? percent);
+            p2aPercent = isNaN(p2aRaw) ? percent : Math.max(0, p2aRaw);
+            p2pPercent = isNaN(p2pRaw) ? percent : Math.max(0, p2pRaw);
             if (config.description) description = config.description;
           } catch (e) {
             console.warn('[Admin Earning] Decrypt config error:', e.message);
           }
         }
-        return { isEnabled, percent, description };
+        return { isEnabled, percent: p2aPercent, p2aPercent, p2pPercent, description };
       }
     } catch (err) {
       console.error('[Admin Earning] Error fetching margin difference setting:', err);
     }
-    return { isEnabled: true, percent: 0.10, description: 'Default System Margin Difference' };
+    return { isEnabled: true, percent: 0.10, p2aPercent: 0.10, p2pPercent: 0.10, description: 'Default System Margin Difference' };
   }
 
   /**
    * Stream filtered transactions as CSV
    */
-  function streamCsv(rows, response, marginDiffPercent) {
+  function streamCsv(rows, response, getRateForGstType) {
     const csvHeader = [
       'Order ID',
       'Client Ref ID',
       'Date Time (IST)',
+      'GST Type',
       'Buyer Party',
       'Buyer Username',
       'Seller Party',
@@ -111,8 +118,10 @@ module.exports = function createAdminEarningPage({
       }
       const amtMinor = BigInt(row.amount_minor || '0');
       const amtRupees = Number(amtMinor) / 100;
+      const txnGstType = String(row.txn_gst_type || 'P2A').trim().toUpperCase() === 'P2P' ? 'P2P' : 'P2A';
+      const rowMarginDiffPercent = getRateForGstType(txnGstType);
       const isSuccess = row.status === 'successful';
-      const profitRupees = isSuccess ? (amtRupees * (marginDiffPercent / 100)) : 0;
+      const profitRupees = isSuccess ? (amtRupees * (rowMarginDiffPercent / 100)) : 0;
 
       const buyerMarginRupees = (Number(row.margin_minor || '0') / 100);
       const sellerMarginRupees = (Number(row.seller_margin_minor || '0') / 100);
@@ -132,6 +141,7 @@ module.exports = function createAdminEarningPage({
         sanitize('RCH-' + row.id.slice(0, 8).toUpperCase()),
         sanitize(row.idempotency_key || ''),
         sanitize(formatDateTime(row.created_at)),
+        sanitize(txnGstType),
         sanitize(row.buyer_name || row.buyer_username || 'N/A'),
         sanitize(row.buyer_username || ''),
         sanitize(row.seller_name || row.seller_username || 'Direct'),
@@ -140,7 +150,7 @@ module.exports = function createAdminEarningPage({
         sanitize(row.circle_name || 'All'),
         sanitize(mobile),
         sanitize(amtRupees.toFixed(2)),
-        sanitize(marginDiffPercent.toFixed(2) + '%'),
+        sanitize(rowMarginDiffPercent.toFixed(2) + '%'),
         sanitize(profitRupees.toFixed(2)),
         sanitize(buyerMarginRupees.toFixed(2)),
         sanitize(sellerMarginRupees.toFixed(2)),
@@ -169,6 +179,8 @@ module.exports = function createAdminEarningPage({
     const settingConfig = await getAdminMarginDifference();
 
     // 2. Parse request query filters
+    const marginDiffQueryRaw = searchParams.get('marginDiff');
+    const hasManualOverride = marginDiffQueryRaw !== null && String(marginDiffQueryRaw).trim() !== '' && !isNaN(parseFloat(marginDiffQueryRaw));
     const filters = {
       fromDate: String(searchParams.get('fromDate') || '').trim(),
       toDate: String(searchParams.get('toDate') || '').trim(),
@@ -179,13 +191,18 @@ module.exports = function createAdminEarningPage({
       circle: String(searchParams.get('circle') || '').trim(),
       search: String(searchParams.get('search') || '').trim().slice(0, 80),
       limit: Math.min(Math.max(parseInt(searchParams.get('limit') || '500', 10), 10), 2000),
-      // Optional margin diff override (defaults to the setting's configured rate)
-      marginDiff: searchParams.get('marginDiff') !== null && !isNaN(parseFloat(searchParams.get('marginDiff')))
-        ? Math.max(0, parseFloat(searchParams.get('marginDiff')))
-        : settingConfig.percent,
+      // Optional margin diff override (simulates fixed rate across txns when manually supplied)
+      marginDiff: hasManualOverride ? Math.max(0, parseFloat(marginDiffQueryRaw)) : settingConfig.p2aPercent,
     };
 
     const effectiveMarginPercent = filters.marginDiff;
+    const getRateForGstType = (gstType) => {
+      if (hasManualOverride) return effectiveMarginPercent;
+      if (!settingConfig.isEnabled) return 0;
+      return String(gstType || 'P2A').trim().toUpperCase() === 'P2P'
+        ? settingConfig.p2pPercent
+        : settingConfig.p2aPercent;
+    };
 
     // 3. Fetch all active parties (users) for the filter dropdown
     const usersRes = await db.query(
@@ -253,7 +270,8 @@ module.exports = function createAdminEarningPage({
       SELECT r.id, r.user_id, r.seller_user_id, r.mobile_number, r.mobile_ciphertext,
              r.operator_name, r.operator_code, r.circle_name, r.amount_minor, r.margin_minor,
              r.cost_minor, r.seller_margin_minor, r.status, r.idempotency_key, r.provider_reference,
-             r.response_payload, r.with_gst, r.created_at, r.updated_at,
+             r.response_payload, r.with_gst, COALESCE(r.gst_type, u_buyer.gst_type, 'P2A') AS txn_gst_type,
+             r.created_at, r.updated_at,
              u_buyer.username AS buyer_username, u_buyer.name AS buyer_name, u_buyer.business_name AS buyer_business,
              u_seller.username AS seller_username, u_seller.name AS seller_name, u_seller.business_name AS seller_business
       FROM recharge_orders r
@@ -269,7 +287,7 @@ module.exports = function createAdminEarningPage({
 
     // Handle CSV download directly
     if (isCsvDownload) {
-      return streamCsv(rows, response, effectiveMarginPercent);
+      return streamCsv(rows, response, getRateForGstType);
     }
 
     // 6. Compute Comprehensive Summary Aggregations
@@ -301,8 +319,9 @@ module.exports = function createAdminEarningPage({
       totalBuyerMarginMinor += buyerMarginMinor;
       totalSellerMarginMinor += sellerMarginMinor;
 
-      // Profit on this transaction according to setting margin difference
-      const txnProfit = amtRupees * (effectiveMarginPercent / 100);
+      // Profit on this transaction according to transaction's GST type (P2A or P2P) margin difference
+      const rowMarginDiffPercent = getRateForGstType(row.txn_gst_type);
+      const txnProfit = amtRupees * (rowMarginDiffPercent / 100);
 
       const isSuccess = row.status === 'successful';
       const isPending = row.status === 'pending' || row.status === 'processing';
@@ -395,15 +414,18 @@ module.exports = function createAdminEarningPage({
     try {
       const todayRes = await db.query(
         `SELECT
-          COUNT(id) AS today_total_count,
-          COALESCE(SUM(amount_minor), 0) AS today_total_minor,
-          COUNT(id) FILTER (WHERE status = 'successful') AS today_success_count,
-          COALESCE(SUM(amount_minor) FILTER (WHERE status = 'successful'), 0) AS today_success_minor,
-          COUNT(id) FILTER (WHERE status IN ('pending', 'processing')) AS today_pending_count,
-          COUNT(id) FILTER (WHERE status = 'failed') AS today_failed_count,
-          COUNT(id) FILTER (WHERE status = 'refunded') AS today_refunded_count
-        FROM recharge_orders
-        WHERE timezone('Asia/Kolkata', created_at)::date = timezone('Asia/Kolkata', now())::date`
+          COUNT(r.id) AS today_total_count,
+          COALESCE(SUM(r.amount_minor), 0) AS today_total_minor,
+          COUNT(r.id) FILTER (WHERE r.status = 'successful') AS today_success_count,
+          COALESCE(SUM(r.amount_minor) FILTER (WHERE r.status = 'successful'), 0) AS today_success_minor,
+          COALESCE(SUM(r.amount_minor) FILTER (WHERE r.status = 'successful' AND COALESCE(r.gst_type, u_b.gst_type, 'P2A') = 'P2P'), 0) AS today_p2p_success_minor,
+          COALESCE(SUM(r.amount_minor) FILTER (WHERE r.status = 'successful' AND COALESCE(r.gst_type, u_b.gst_type, 'P2A') <> 'P2P'), 0) AS today_p2a_success_minor,
+          COUNT(r.id) FILTER (WHERE r.status IN ('pending', 'processing')) AS today_pending_count,
+          COUNT(r.id) FILTER (WHERE r.status = 'failed') AS today_failed_count,
+          COUNT(r.id) FILTER (WHERE r.status = 'refunded') AS today_refunded_count
+        FROM recharge_orders r
+        LEFT JOIN users u_b ON u_b.id = r.user_id
+        WHERE timezone('Asia/Kolkata', r.created_at)::date = timezone('Asia/Kolkata', now())::date`
       );
       if (todayRes.rowCount > 0) {
         const row0 = todayRes.rows[0];
@@ -415,7 +437,9 @@ module.exports = function createAdminEarningPage({
         todayFailedCount = Number(row0.today_failed_count || 0);
         todayRefundedCount = Number(row0.today_refunded_count || 0);
 
-        todayAdminProfit = (Number(todaySuccessMinor) / 100) * (effectiveMarginPercent / 100);
+        const todayP2aProfit = (Number(BigInt(row0.today_p2a_success_minor || '0')) / 100) * (getRateForGstType('P2A') / 100);
+        const todayP2pProfit = (Number(BigInt(row0.today_p2p_success_minor || '0')) / 100) * (getRateForGstType('P2P') / 100);
+        todayAdminProfit = todayP2aProfit + todayP2pProfit;
       }
     } catch (tErr) {
       console.warn('[Admin Earning] Today stats query error:', tErr.message);
@@ -443,7 +467,9 @@ module.exports = function createAdminEarningPage({
         const isFailed = row.status === 'failed';
         const isRefunded = row.status === 'refunded';
 
-        const txnProfit = amtRupees * (effectiveMarginPercent / 100);
+        const txnGstType = String(row.txn_gst_type || 'P2A').trim().toUpperCase() === 'P2P' ? 'P2P' : 'P2A';
+        const rowMarginDiffPercent = getRateForGstType(txnGstType);
+        const txnProfit = amtRupees * (rowMarginDiffPercent / 100);
 
         let mobile = row.mobile_number || '';
         if (!mobile && row.mobile_ciphertext && decryptMobile) {
@@ -465,9 +491,9 @@ module.exports = function createAdminEarningPage({
         let profitDisplay = '';
         if (isSuccess) {
           profitDisplay = `<span class="badge badge-success px-2 py-1 font-weight-bold" style="background:#dcfce7;color:#15803d;border:1px solid #86efac;font-size:13px;">+₹${txnProfit.toFixed(2)}</span>
-            <small class="d-block text-muted" style="font-size:10px;">@ ${effectiveMarginPercent.toFixed(2)}%</small>`;
+            <small class="d-block text-muted" style="font-size:10px;">@ ${rowMarginDiffPercent.toFixed(2)}% (${txnGstType})</small>`;
         } else if (isPending) {
-          profitDisplay = `<span class="badge badge-warning text-dark px-2 py-1" style="background:#fef3c7;color:#b45309;border:1px solid #fde68a;" title="Unsettled until confirmed">₹${txnProfit.toFixed(2)} (Pend)</span>`;
+          profitDisplay = `<span class="badge badge-warning text-dark px-2 py-1" style="background:#fef3c7;color:#b45309;border:1px solid #fde68a;" title="Unsettled until confirmed">₹${txnProfit.toFixed(2)} (Pend · ${txnGstType})</span>`;
         } else {
           profitDisplay = `<span class="badge badge-light text-muted px-2 py-1 border">₹0.00</span>`;
         }
@@ -699,12 +725,12 @@ module.exports = function createAdminEarningPage({
                 <i class="fa fa-line-chart text-success mr-2"></i> Admin Earning &amp; Profit Report
               </h4>
               <p class="text-muted small mb-0">
-                Audit every recharge transaction and inspect admin net profits earned via <strong>Margin Difference Settings (${settingConfig.percent.toFixed(2)}%)</strong>.
+                Audit every recharge transaction and inspect admin net profits earned via <strong>Margin Difference Settings (P2A: ${settingConfig.p2aPercent.toFixed(2)}% | P2P: ${settingConfig.p2pPercent.toFixed(2)}%)</strong>.
               </p>
             </div>
             <div class="d-flex" style="gap: 8px;">
               <a href="/admin/settings/service-settings" class="btn btn-sm btn-outline-secondary" title="View or edit Margin Difference in System Settings">
-                <i class="fa fa-cog mr-1"></i> Margin Settings (${settingConfig.percent.toFixed(2)}%)
+                <i class="fa fa-cog mr-1"></i> P2A: ${settingConfig.p2aPercent.toFixed(2)}% · P2P: ${settingConfig.p2pPercent.toFixed(2)}%
               </a>
               <a href="${downloadUrl}" class="btn btn-sm btn-success font-weight-bold shadow-sm" id="btnDownloadCsv">
                 <i class="fa fa-download mr-1"></i> Download CSV Report
@@ -777,9 +803,12 @@ module.exports = function createAdminEarningPage({
                   <span>Margin Diff Rate</span>
                   <i class="fa fa-sliders text-purple" style="font-size:16px;"></i>
                 </div>
-                <div class="kpi-value font-monospace" style="color:#7c3aed;">${effectiveMarginPercent.toFixed(2)}%</div>
+                <div class="kpi-value font-monospace" style="color:#7c3aed;font-size:16px;">
+                  P2A: ${getRateForGstType('P2A').toFixed(2)}%<br>
+                  <span style="color:#0284c7;">P2P: ${getRateForGstType('P2P').toFixed(2)}%</span>
+                </div>
                 <div class="kpi-subtext">
-                  <span class="badge badge-success px-1" style="font-size:10px;">${settingConfig.isEnabled ? 'Active in Settings' : 'Disabled'}</span>
+                  <span class="badge badge-success px-1" style="font-size:10px;">${hasManualOverride ? 'Manual Override' : (settingConfig.isEnabled ? 'Active in Settings' : 'Disabled')}</span>
                 </div>
               </div>
             </div>
@@ -869,7 +898,7 @@ module.exports = function createAdminEarningPage({
                       Margin Diff % Rate
                     </label>
                     <div class="input-group input-group-sm">
-                      <input type="number" step="0.01" min="0" max="100" name="marginDiff" class="form-control form-control-sm font-monospace font-weight-bold" value="${effectiveMarginPercent.toFixed(2)}">
+                      <input type="number" step="0.01" min="0" max="100" name="marginDiff" class="form-control form-control-sm font-monospace font-weight-bold" placeholder="Auto P2A/P2P" value="${hasManualOverride ? effectiveMarginPercent.toFixed(2) : ''}">
                       <div class="input-group-append">
                         <span class="input-group-text">%</span>
                       </div>
@@ -885,7 +914,7 @@ module.exports = function createAdminEarningPage({
 
                 <div class="d-flex justify-content-between align-items-center mt-1">
                   <div class="small text-muted">
-                    Showing <strong>${rows.length}</strong> transaction record(s) · Current Rate: <strong>${effectiveMarginPercent.toFixed(2)}%</strong>
+                    Showing <strong>${rows.length}</strong> transaction record(s) · Rates: <strong>P2A ${getRateForGstType('P2A').toFixed(2)}% | P2P ${getRateForGstType('P2P').toFixed(2)}%</strong>
                   </div>
                   <div class="d-flex" style="gap: 8px;">
                     <a href="/admin/reports/admin-earning" class="btn btn-sm btn-light border">

@@ -287,7 +287,7 @@ module.exports = function createUserFundRedeemPage({ db, formatMinorUnits, getGe
               <div class="mt-2 small text-light" style="background: rgba(0,0,0,0.22); padding: 6px 12px; border-radius: 6px; display: inline-block;">
                 <span class="mr-3">Total Seller Balance: <strong>${totalSellerFormatted}</strong></span>
                 ${heldRedeemMinor > 0n ? `<span class="badge badge-warning text-dark mr-2"><i class="fa fa-clock-o"></i> Sales Hold (${balanceData.policy.sellerSaleRedeemHoldMinutes}m): ${heldRedeemFormatted}</span>` : ''}
-                ${activeLienMinor > 0n ? `<span class="badge badge-danger text-white"><i class="fa fa-lock"></i> Dispute Lien: ${activeLienFormatted}</span>` : ''}
+                ${activeLienMinor > 0n ? `<a href="/wallet/lean" class="badge badge-danger text-white" style="text-decoration:none;"><i class="fa fa-lock"></i> Lean Wallet Hold: ${activeLienFormatted}</a>` : ''}
               </div>
             ` : `
               <div class="small text-light">${isSeparate ? 'Dual Wallet Mode Active: Payout requests are debited directly from your Seller Wallet (Sales earnings).' : 'You can request payout of full or partial available balance'}</div>
