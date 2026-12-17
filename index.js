@@ -3819,7 +3819,12 @@ async function toggleManagedUserSellerApi(request, response, userId, apiId) {
   const admin = await requireAdminAndUser(request, userId);
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(apiId)) throw httpError('Invalid API ID.', 400);
   const res = await db.query(
-    `UPDATE seller_api_settings SET is_active = NOT is_active, updated_at = now()
+    `UPDATE seller_api_settings
+     SET is_active = NOT is_active,
+         fail_count = CASE WHEN NOT is_active THEN 0 ELSE fail_count END,
+         auto_disabled_at = CASE WHEN NOT is_active THEN NULL ELSE auto_disabled_at END,
+         auto_disabled_reason = CASE WHEN NOT is_active THEN '' ELSE auto_disabled_reason END,
+         updated_at = now()
      WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL
      RETURNING is_active`,
     [apiId, userId],
@@ -6305,7 +6310,13 @@ async function handleRequest(request, response) {
           const input = await readJson(request);
           const active = Boolean(input.active);
           await db.query(
-            'UPDATE seller_api_settings SET is_active = $1, updated_at = now() WHERE id = $2 AND user_id = $3',
+            `UPDATE seller_api_settings
+             SET is_active = $1,
+                 fail_count = CASE WHEN $1 THEN 0 ELSE fail_count END,
+                 auto_disabled_at = CASE WHEN $1 THEN NULL ELSE auto_disabled_at END,
+                 auto_disabled_reason = CASE WHEN $1 THEN '' ELSE auto_disabled_reason END,
+                 updated_at = now()
+             WHERE id = $2 AND user_id = $3`,
             [active, apiId, session.id],
           );
           sendJson(response, 200, { active, message: active ? 'API activated.' : 'API deactivated.' });
