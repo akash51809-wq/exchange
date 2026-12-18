@@ -162,6 +162,7 @@ const createUserSettingCallbackPage = require('./pages/user-setting-callback');
 const createUserSettingPage = require('./pages/user-setting');
 const { createEmergencyLockService } = require('./lib/emergency-lock');
 const createAdminEmergencyLockPage = require('./pages/admin-emergency-lock');
+const { decodeAndValidateUpload, buildSafeDownloadHeaders } = require('./lib/file-security');
 
 function isApiRequest(request, url) {
   if (!url) return false;
@@ -205,7 +206,7 @@ const ADMIN_UI_ROOT = path.resolve(__dirname, 'ADMIN UI/HTML/zendash/HTML-LTR/Ho
 const ADMIN_ASSETS_ROOT = path.resolve(__dirname, 'ADMIN UI/HTML/zendash/assets');
 const DATABASE_URL = getDatabaseUrl();
 const APP_SECRET = process.env.APP_SECRET || (process.env.NODE_ENV === 'production' ? '' : '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');
-let ADMIN_BOOTSTRAP_PASSWORD = process.env.ADMIN_BOOTSTRAP_PASSWORD || (process.env.NODE_ENV === 'production' ? undefined : 'Admin@123');
+let ADMIN_BOOTSTRAP_PASSWORD = process.env.ADMIN_BOOTSTRAP_PASSWORD || undefined;
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 const SESSION_COOKIE = 'exchange_session';
 const ADMIN_SESSION_COOKIE = 'exchange_admin_session';
@@ -281,7 +282,9 @@ const {
   handleBuyerOperators,
   handleBuyerOperatorLookup,
   handleGetCredentials,
+  dispatchBuyerCallback,
   clearMarginDiffCache,
+  clearGeneralSettingsCache,
 } = createBuyerApiService({ db, formatMinorUnits, encryptMobile, decryptMobile, decryptSellerApiConfig, decryptServiceConfig, fetchOperatorLookup, sendJson, httpError, getEmergencyLockSettings: emergencyLockService.getEmergencyLockSettings });
 const {
   sendAdminEmergencyLockPage,
@@ -352,6 +355,7 @@ const {
   formatMinorUnits,
   decryptMobile,
   decryptServiceConfig,
+  dispatchBuyerCallback,
   sendJson,
   httpError,
 });
@@ -539,7 +543,7 @@ const { sendFrontLandingPage, getWebsiteSettings } = createFrontLandingPage({
 });
 const { sendUserSettingIpPage } = createUserSettingIpPage({ db, decryptMobile, getGeneralSettings });
 const { sendUserSettingCallbackPage } = createUserSettingCallbackPage({ db, decryptMobile });
-const { sendUserSettingPage, handleSaveUserGstType } = createUserSettingPage({ db, readJson, checkSameOrigin, sendJson, httpError });
+const { sendUserSettingPage, handleSaveUserGstType } = createUserSettingPage({ db, readJson, checkSameOrigin, sendJson, httpError, invalidateUserSessionsFromCache });
 const { sendUserIntegrationRequestPage } = createUserIntegrationRequestPage({ db });
 const { sendSystemChartPage } = createSystemChartPage();
 const { sendAdminDashboardPage } = createAdminDashboardPage({
@@ -549,6 +553,7 @@ const { sendAdminDashboardPage } = createAdminDashboardPage({
   httpError,
 });
 const {
+  clearSellerRulesGeneralCache,
   checkAndSuspendSellerApiOnDailyRefund,
   handleSellerApiSuccess,
   handleSellerApiFailure,
@@ -680,17 +685,22 @@ const DATABASE_SCHEMA = `
     taxable_minor BIGINT NOT NULL DEFAULT 0,
     gst_minor BIGINT NOT NULL DEFAULT 0,
     tds_minor BIGINT NOT NULL DEFAULT 0,
-    amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
+    amount_minor BIGINT NOT NULL CHECK (amount_minor >= 0),
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'released', 'deducted')),
+    is_reversed BOOLEAN NOT NULL DEFAULT FALSE,
     release_note TEXT,
     released_by UUID REFERENCES users(id) ON DELETE SET NULL,
     released_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
   );
+  ALTER TABLE lean_wallet_holds DROP CONSTRAINT IF EXISTS lean_wallet_holds_amount_minor_check;
+  ALTER TABLE lean_wallet_holds ADD CONSTRAINT lean_wallet_holds_amount_minor_check CHECK (amount_minor >= 0);
+  ALTER TABLE lean_wallet_holds ADD COLUMN IF NOT EXISTS is_reversed BOOLEAN NOT NULL DEFAULT FALSE;
   CREATE INDEX IF NOT EXISTS idx_lean_wallet_holds_user_status ON lean_wallet_holds(user_id, status);
   CREATE INDEX IF NOT EXISTS idx_lean_wallet_holds_ref ON lean_wallet_holds(reference_type, reference_id);
   CREATE INDEX IF NOT EXISTS idx_lean_wallet_holds_month ON lean_wallet_holds(user_id, hold_type, month_year);
+  CREATE UNIQUE INDEX IF NOT EXISTS lean_wallet_holds_active_ref_uidx ON lean_wallet_holds (reference_type, reference_id, hold_type) WHERE status = 'active' AND reference_id IS NOT NULL;
 
   CREATE TABLE IF NOT EXISTS wallet_entries (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -951,6 +961,8 @@ const DATABASE_SCHEMA = `
   ALTER TABLE seller_api_settings ADD COLUMN IF NOT EXISTS fail_count INTEGER DEFAULT 0;
   ALTER TABLE seller_api_settings ADD COLUMN IF NOT EXISTS auto_disabled_at TIMESTAMPTZ;
   ALTER TABLE seller_api_settings ADD COLUMN IF NOT EXISTS auto_disabled_reason TEXT DEFAULT '';
+  ALTER TABLE seller_api_settings ADD COLUMN IF NOT EXISTS callback_token TEXT;
+  UPDATE seller_api_settings SET callback_token = encode(gen_random_bytes(24), 'hex') WHERE callback_token IS NULL OR callback_token = '';
   ALTER TABLE seller_api_settings ALTER COLUMN short_name DROP NOT NULL;
   ALTER TABLE seller_api_settings ALTER COLUMN services DROP NOT NULL;
   ALTER TABLE seller_api_settings ALTER COLUMN mode DROP NOT NULL;
@@ -1085,12 +1097,29 @@ const DATABASE_SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS payout_requests_user_idx ON payout_requests (user_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS payout_requests_status_idx ON payout_requests (status, created_at DESC);
+  ALTER TABLE payout_requests ADD COLUMN IF NOT EXISTS payout_mode TEXT NOT NULL DEFAULT 'IMPS';
+  ALTER TABLE payout_requests ADD COLUMN IF NOT EXISTS charge_minor BIGINT NOT NULL DEFAULT 0;
   ALTER TABLE payout_requests ADD COLUMN IF NOT EXISTS gst_type TEXT;
   ALTER TABLE payout_requests ADD COLUMN IF NOT EXISTS p2a_commission_percent NUMERIC(7,4) DEFAULT 0;
   ALTER TABLE payout_requests ADD COLUMN IF NOT EXISTS p2a_commission_minor BIGINT NOT NULL DEFAULT 0;
   ALTER TABLE payout_requests ADD COLUMN IF NOT EXISTS p2a_taxable_minor BIGINT NOT NULL DEFAULT 0;
   ALTER TABLE payout_requests ADD COLUMN IF NOT EXISTS p2a_gst_hold_minor BIGINT NOT NULL DEFAULT 0;
   ALTER TABLE payout_requests ADD COLUMN IF NOT EXISTS p2a_tds_minor BIGINT NOT NULL DEFAULT 0;
+
+  CREATE TABLE IF NOT EXISTS wallet_exchange_transfers (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
+    from_wallet TEXT NOT NULL DEFAULT 'seller',
+    to_wallet TEXT NOT NULL DEFAULT 'buyer',
+    prev_seller_minor BIGINT NOT NULL,
+    prev_buyer_minor BIGINT NOT NULL,
+    new_seller_minor BIGINT NOT NULL,
+    new_buyer_minor BIGINT NOT NULL,
+    remark TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  CREATE INDEX IF NOT EXISTS wallet_exchange_transfers_user_idx ON wallet_exchange_transfers (user_id, created_at DESC);
 
   CREATE TABLE IF NOT EXISTS user_whitelisted_ips (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1658,13 +1687,52 @@ function allowRate(key, limit, windowMs) {
 }
 
 function clientAddress(request) {
-  return request.socket.remoteAddress || 'unknown';
+  return getClientIp(request) || 'unknown';
+}
+
+function getSafePublicBaseUrl(request) {
+  const configured = String(process.env.PUBLIC_BASE_URL || '').trim();
+  if (configured) {
+    try {
+      const u = new URL(configured);
+      if (u.protocol === 'http:' || u.protocol === 'https:') {
+        return `${u.protocol}//${u.host}`;
+      }
+    } catch {}
+  }
+  const rawHost = String(request?.headers?.host || '').trim();
+  if (rawHost && /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(rawHost)) {
+    const proto = IS_PRODUCTION ? 'https' : 'http';
+    return `${proto}://${rawHost}`;
+  }
+  return 'https://exchange.easyrechargesolution.com';
 }
 
 function checkSameOrigin(request) {
   const origin = request.headers.origin;
-  if (origin && origin !== `http://${request.headers.host}` && origin !== `https://${request.headers.host}`) {
-    throw httpError('This request was not allowed.', 403);
+  const referer = request.headers.referer;
+  const secFetchSite = String(request.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  const host = String(request.headers.host || '').trim();
+
+  if (secFetchSite === 'cross-site') {
+    throw httpError('Cross-site request blocked.', 403);
+  }
+  if (origin) {
+    if (origin !== `http://${host}` && origin !== `https://${host}`) {
+      throw httpError('This request was not allowed.', 403);
+    }
+    return;
+  }
+  if (referer) {
+    try {
+      const refUrl = new URL(referer);
+      if (refUrl.host !== host) {
+        throw httpError('This request was not allowed.', 403);
+      }
+    } catch (err) {
+      if (err && err.statusCode === 403) throw err;
+      throw httpError('This request was not allowed.', 403);
+    }
   }
 }
 
@@ -1836,11 +1904,12 @@ async function requestEmailOtp(request, response) {
 async function requestPasswordResetOtp(request, response) {
   checkSameOrigin(request);
   const address = clientAddress(request);
-  if (!allowRate(`reset-otp:${address}`, 5, 60 * 60_000)) throw httpError('Too many OTP requests; please try again later.', 429);
-
   const input = await readJson(request);
   const mobile = normalizeIndianMobile(input.mobile);
   const phoneHash = lookupMobile(mobile);
+  if (!allowRate(`reset-otp:${address}`, 5, 60 * 60_000) || !allowRate(`reset-otp-mobile:${phoneHash}`, 5, 60 * 60_000)) {
+    throw httpError('Too many OTP requests; please try again later.', 429);
+  }
   const existing = await db.query("SELECT 1 FROM users WHERE phone_lookup_hash = $1 AND role = 'user' AND status = 'active'", [phoneHash]);
   if (!existing.rowCount) {
     sendJson(response, 200, { message: 'If an active account exists for this mobile number, an OTP has been dispatched.' });
@@ -1858,7 +1927,10 @@ async function requestPasswordResetOtp(request, response) {
      RETURNING phone_lookup_hash`,
     [phoneHash, otpDigest(phoneHash, otp, 'password_reset')],
   );
-  if (!saved.rowCount) throw httpError('Please wait 60 seconds before requesting OTP again for this number.', 429);
+  if (!saved.rowCount) {
+    sendJson(response, 200, { message: 'If an active account exists for this mobile number, an OTP has been dispatched.' });
+    return;
+  }
 
   // Send Password Reset notification (WhatsApp & Email)
   try {
@@ -1868,9 +1940,7 @@ async function requestPasswordResetOtp(request, response) {
     );
     const uName = userRes.rows[0]?.name || userRes.rows[0]?.username || 'User';
     const uEmail = userRes.rows[0]?.email;
-    const requestHost = request.headers['x-forwarded-host'] || request.headers.host || 'exchange.easyrechargesolution.com';
-    const requestProto = request.headers['x-forwarded-proto'] || (IS_PRODUCTION ? 'https' : 'http');
-    const resetUrl = `${requestProto}://${requestHost}/auth/reset-password`;
+    const resetUrl = `${getSafePublicBaseUrl(request)}/user/login`;
 
     const resetNotif = await sendNotificationEvent({
       db,
@@ -1950,6 +2020,7 @@ async function resetPassword(request, response) {
     await client.query('UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [account.rows[0].id]);
     await client.query('UPDATE otp_challenges SET consumed_at = now() WHERE phone_lookup_hash = $1', [phoneHash]);
     await client.query('COMMIT');
+    invalidateUserSessionsFromCache(account.rows[0].id);
 
     // Send change_password notification (WhatsApp & Email)
     try {
@@ -2121,9 +2192,7 @@ async function registerUser(request, response) {
   }
 
   // Send Welcome Message via Notification Template & Credentials dispatch
-  const requestHost = request.headers['x-forwarded-host'] || request.headers.host || 'exchange.easyrechargesolution.com';
-  const requestProto = request.headers['x-forwarded-proto'] || (IS_PRODUCTION ? 'https' : 'http');
-  const loginUrl = `${requestProto}://${requestHost}/user/login`;
+  const loginUrl = `${getSafePublicBaseUrl(request)}/user/login`;
 
   try {
     await sendNotificationEvent({
@@ -2190,7 +2259,7 @@ async function registerUser(request, response) {
               </table>
             </div>
             <div style="text-align: center; margin: 24px 0;">
-              <a href="${loginUrl}" style="background: #1e3a8a; color: #ffffff; padding: 12px 28px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Login to Your Account</a>
+              <a href="${escapeHtml(loginUrl)}" style="background: #1e3a8a; color: #ffffff; padding: 12px 28px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Login to Your Account</a>
             </div>
             <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;">
             <p style="font-size: 12px; color: #64748b; margin-bottom: 0;">User ID is your registered mobile number. Please keep your password confidential.</p>
@@ -2242,6 +2311,16 @@ function setCachedSession(key, session) {
 
 function invalidateSessionCache(key) {
   if (key) SESSION_CACHE.delete(key);
+}
+
+function invalidateUserSessionsFromCache(userId) {
+  if (!userId) return;
+  const uid = String(userId);
+  for (const [k, v] of SESSION_CACHE.entries()) {
+    if (v && v.session && String(v.session.id) === uid) {
+      SESSION_CACHE.delete(k);
+    }
+  }
 }
 
 async function getSession(request) {
@@ -2311,7 +2390,7 @@ async function loginUser(request, response) {
   if (userId.length > 80 || password.length > 256) throw httpError('Invalid user ID or password.', 401);
 
   const result = await db.query(
-    'SELECT id, username, name, role, status, city, state, email, phone_ciphertext, password_hash FROM users WHERE lower(username) = lower($1) AND deleted_at IS NULL',
+    'SELECT id, username, name, role, status, city, state, gst_type, email, phone_ciphertext, password_hash FROM users WHERE lower(username) = lower($1) AND deleted_at IS NULL',
     [userId],
   );
   const user = result.rows[0];
@@ -2392,11 +2471,11 @@ async function loginUser(request, response) {
     throw httpError('Invalid user ID or password.', 401);
   }
 
-  // Enforce portal isolation: /user/login allows ONLY users; /admin/login allows ONLY admin
+  // Enforce portal isolation: /user/login allows ONLY users; /admin/login allows ONLY admin (no omit bypass)
   const portal = String(input.portal || '').toLowerCase();
   const referer = String(request.headers['referer'] || '');
   const isFromAdminPortal = portal === 'admin' || referer.includes('/admin/login');
-  const isFromUserPortal = portal === 'user' || referer.includes('/user/login');
+  const isFromUserPortal = portal === 'user' || referer.includes('/user/login') || (!isFromAdminPortal && user.role === 'admin');
 
   if (isFromUserPortal && user.role === 'admin') {
     throw httpError('Admin accounts cannot log in through the user portal. Please use the Admin Login page.', 403);
@@ -2411,8 +2490,11 @@ async function loginUser(request, response) {
     const otp = String(input.otp || '').trim();
     const challengeKey = `login:${user.id}`;
     if (!otp) {
+      if (!allowRate(`login-otp:${user.id}`, 6, 15 * 60_000)) {
+        throw httpError('Too many Login OTP requests; please try again later.', 429);
+      }
       const generatedOtp = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
-      await db.query(
+      const savedOtp = await db.query(
         `INSERT INTO otp_challenges (phone_lookup_hash, otp_hash, purpose, expires_at, attempts, sent_at, consumed_at)
          VALUES ($1, $2, 'login_otp', now() + interval '5 minutes', 0, now(), NULL)
          ON CONFLICT (phone_lookup_hash) DO UPDATE SET
@@ -2421,9 +2503,14 @@ async function loginUser(request, response) {
            expires_at = EXCLUDED.expires_at,
            attempts = 0,
            sent_at = now(),
-           consumed_at = NULL`,
+           consumed_at = NULL
+         WHERE otp_challenges.sent_at < now() - interval '30 seconds'
+         RETURNING phone_lookup_hash`,
         [challengeKey, otpDigest(challengeKey, generatedOtp, 'login_otp')],
       );
+      if (!savedOtp.rowCount) {
+        throw httpError('Please wait 30 seconds before requesting Login OTP again.', 429);
+      }
 
       let rawMobile = '';
       if (user.phone_ciphertext) {
@@ -2503,6 +2590,8 @@ async function loginUser(request, response) {
     username: user.username,
     name: user.name,
     role: user.role,
+    gst_type: user.gst_type || null,
+    state: user.state || null,
     impersonated_by: null,
   };
   setCachedSession('user:' + tokenHex, sessionPayload);
@@ -2510,10 +2599,10 @@ async function loginUser(request, response) {
     setCachedSession('admin:' + tokenHex, sessionPayload);
   }
 
-  const cookieHeaders = [sessionCookie(token, SESSION_DURATION_SECONDS)];
-  if (user.role === 'admin') {
-    cookieHeaders.push(adminSessionCookie(token, SESSION_DURATION_SECONDS));
-  }
+  const cookieHeaders = [
+    sessionCookie(token, SESSION_DURATION_SECONDS),
+    adminSessionCookie('', 0),
+  ];
 
   // Record successful login log, GeoIP resolution, and notification asynchronously after responding
   setImmediate(async () => {
@@ -2580,7 +2669,7 @@ async function loginUser(request, response) {
     message: 'Login successful.',
     redirect: user.role === 'admin' ? '/admin/' : '/dashboard',
     user: { userId: user.username, name: user.name, role: user.role },
-  }, { 'set-cookie': user.role === 'admin' ? cookieHeaders : sessionCookie(token, SESSION_DURATION_SECONDS) });
+  }, { 'set-cookie': cookieHeaders });
 }
 
 async function logoutUser(request, response) {
@@ -2588,32 +2677,22 @@ async function logoutUser(request, response) {
   const token = readSessionToken(request);
   const adminToken = readSessionToken(request, ADMIN_SESSION_COOKIE);
   let sessionRole = null;
-  if (token) {
-    const tokenHash = crypto.createHash('sha256').update(token).digest();
-    try {
-      const uRes = await db.query(
-        `SELECT u.role FROM user_sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 LIMIT 1`,
-        [tokenHash]
-      );
-      if (uRes.rowCount > 0) {
-        sessionRole = uRes.rows[0].role;
-      }
-    } catch (_) {}
-    invalidateSessionCache('user:' + tokenHash.toString('hex'));
-    invalidateSessionCache('admin:' + tokenHash.toString('hex'));
-    await db.query('UPDATE user_sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL', [tokenHash]);
-    await db.query('UPDATE user_login_logs SET logout_at = now() WHERE session_token_hash = $1 AND logout_at IS NULL', [tokenHash]).catch(() => {});
-  }
-  if (adminToken) {
-    const adminTokenHash = crypto.createHash('sha256').update(adminToken).digest();
-    invalidateSessionCache('admin:' + adminTokenHash.toString('hex'));
-    sendJson(response, 200, { message: 'Exited user view.', redirect: '/admin/users/list' }, {
-      'set-cookie': [
-        sessionCookie(adminToken, SESSION_DURATION_SECONDS),
-        adminSessionCookie('', 0),
-      ],
-    });
-    return;
+  for (const t of [token, adminToken]) {
+    if (!t) continue;
+    const tHash = crypto.createHash('sha256').update(t).digest();
+    if (!sessionRole) {
+      try {
+        const uRes = await db.query(
+          `SELECT u.role FROM user_sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 LIMIT 1`,
+          [tHash]
+        );
+        if (uRes.rowCount > 0) sessionRole = uRes.rows[0].role;
+      } catch (_) {}
+    }
+    invalidateSessionCache('user:' + tHash.toString('hex'));
+    invalidateSessionCache('admin:' + tHash.toString('hex'));
+    await db.query('UPDATE user_sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL', [tHash]).catch(() => {});
+    await db.query('UPDATE user_login_logs SET logout_at = now() WHERE session_token_hash = $1 AND logout_at IS NULL', [tHash]).catch(() => {});
   }
   const redirectTarget = sessionRole === 'admin' ? '/admin/login' : '/';
   sendJson(response, 200, { message: 'Logged out successfully.', redirect: redirectTarget }, {
@@ -2627,8 +2706,19 @@ async function logoutUser(request, response) {
 const { USER_PANEL_PAGES } = require('./config/user-panel-menu');
 
 function formatMinorUnits(value) {
-  const minor = BigInt(value);
-  return (minor / 100n).toString() + '.' + String(minor % 100n).padStart(2, '0');
+  const minor = BigInt(value ?? 0);
+  const sign = minor < 0n ? '-' : '';
+  const abs = minor < 0n ? -minor : minor;
+  return `${sign}${abs / 100n}.${String(abs % 100n).padStart(2, '0')}`;
+}
+
+function parseStrictRupeesToMinor(raw, maxMinor = 1000000000n) {
+  const s = String(raw ?? '').trim();
+  if (!/^\d+(\.\d{1,2})?$/.test(s)) return null;
+  const [whole, frac = ''] = s.split('.');
+  const minor = (BigInt(whole) * 100n) + BigInt(frac.padEnd(2, '0'));
+  if (minor <= 0n || minor > maxMinor) return null;
+  return minor;
 }
 
 function encryptSellerApiConfig(config) {
@@ -2686,10 +2776,10 @@ async function seedPlanApiConfig() {
         apiUrl: 'https://planapi.in/api/Mobile/OperatorFetchNew',
         circleUrl: 'https://planapi.in/api/Mobile/OperatorFetchNew',
         rofferUrl: 'https://planapi.in/api/Mobile/RofferCheck',
-        apiUserId: '5100',
-        apiPassword: 'amart@74',
-        ersApiUserId: '8840457632',
-        ersToken: 'undefined',
+        apiUserId: process.env.EZYTM_PLAN_API_USER_ID || '',
+        apiPassword: process.env.EZYTM_PLAN_API_PASSWORD || '',
+        ersApiUserId: process.env.ERS_API_USER_ID || '',
+        ersToken: process.env.ERS_API_TOKEN || '',
         ersApiUrl: 'https://services.easyrechargesolution.com/api/Mobile/OperatorFetchNew',
         isEnabled,
       };
@@ -2919,9 +3009,7 @@ async function createFundRequest(request, response) {
 
   const reqId = saved.rows[0].id;
   const formattedAmt = formatMinorUnits(amountMinor);
-  const requestHost = request.headers['x-forwarded-host'] || request.headers.host || 'exchange.easyrechargesolution.com';
-  const requestProto = request.headers['x-forwarded-proto'] || (IS_PRODUCTION ? 'https' : 'http');
-  const adminUrl = `${requestProto}://${requestHost}/admin/payment/fund-request`;
+  const adminUrl = `${getSafePublicBaseUrl(request)}/admin/payment/fund-request`;
 
   // 1) User confirmation notification (add_wallet_request_user)
   (async () => {
@@ -3112,6 +3200,7 @@ async function handleGetAdminBanks(request, response) {
 }
 
 async function handleCreateAdminBank(request, response) {
+  checkSameOrigin(request);
   const admin = await getSession(request);
   if (!admin || admin.role !== 'admin') throw httpError('Unauthorized', 401);
   const input = await readJson(request);
@@ -3135,9 +3224,19 @@ async function handleCreateAdminBank(request, response) {
   let logoData = null;
   let logoMime = null;
   if (input.logo_data_b64) {
-    logoData = Buffer.from(input.logo_data_b64, 'base64');
-    logoMime = String(input.logo_mime || 'image/png').trim();
-    if (logoData.length > 2 * 1024 * 1024) throw httpError('Bank logo must be under 2 MB.', 400);
+    try {
+      const validatedLogo = decodeAndValidateUpload({
+        base64Input: input.logo_data_b64,
+        fileName: 'bank-logo',
+        maxBytes: 2 * 1024 * 1024,
+        allowPdf: false,
+        allowImages: true,
+      });
+      logoData = validatedLogo.buffer;
+      logoMime = validatedLogo.mime;
+    } catch (uploadErr) {
+      throw httpError(uploadErr.message || 'Invalid bank logo image.', 400);
+    }
   }
 
   const result = await db.query(
@@ -3152,6 +3251,7 @@ async function handleCreateAdminBank(request, response) {
 }
 
 async function handleUpdateAdminBank(request, response, bankId) {
+  checkSameOrigin(request);
   const admin = await getSession(request);
   if (!admin || admin.role !== 'admin') throw httpError('Unauthorized', 401);
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(bankId)) throw httpError('Invalid Bank ID', 400);
@@ -3176,9 +3276,19 @@ async function handleUpdateAdminBank(request, response, bankId) {
   let logoData = null;
   let logoMime = null;
   if (input.logo_data_b64) {
-    logoData = Buffer.from(input.logo_data_b64, 'base64');
-    logoMime = String(input.logo_mime || 'image/png').trim();
-    if (logoData.length > 2 * 1024 * 1024) throw httpError('Bank logo must be under 2 MB.', 400);
+    try {
+      const validatedLogo = decodeAndValidateUpload({
+        base64Input: input.logo_data_b64,
+        fileName: 'bank-logo',
+        maxBytes: 2 * 1024 * 1024,
+        allowPdf: false,
+        allowImages: true,
+      });
+      logoData = validatedLogo.buffer;
+      logoMime = validatedLogo.mime;
+    } catch (uploadErr) {
+      throw httpError(uploadErr.message || 'Invalid bank logo image.', 400);
+    }
   }
 
   const resetLogo = Boolean(input.reset_logo);
@@ -3205,6 +3315,7 @@ async function handleUpdateAdminBank(request, response, bankId) {
 }
 
 async function handleToggleAdminBank(request, response, bankId) {
+  checkSameOrigin(request);
   const admin = await getSession(request);
   if (!admin || admin.role !== 'admin') throw httpError('Unauthorized', 401);
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(bankId)) throw httpError('Invalid Bank ID', 400);
@@ -3220,6 +3331,7 @@ async function handleToggleAdminBank(request, response, bankId) {
 }
 
 async function handleDeleteAdminBank(request, response, bankId) {
+  checkSameOrigin(request);
   const admin = await getSession(request);
   if (!admin || admin.role !== 'admin') throw httpError('Unauthorized', 401);
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(bankId)) throw httpError('Invalid Bank ID', 400);
@@ -3280,9 +3392,19 @@ async function createOperator(request, response) {
   let logoData = null;
   let logoMime = null;
   if (input.logoData || input.logo_data_b64) {
-    logoData = Buffer.from(input.logoData || input.logo_data_b64, 'base64');
-    logoMime = String(input.logoMime || input.logo_mime || 'image/png').trim();
-    if (logoData.length > 2 * 1024 * 1024) throw httpError('Operator logo must be under 2 MB.', 400);
+    try {
+      const validatedLogo = decodeAndValidateUpload({
+        base64Input: input.logoData || input.logo_data_b64,
+        fileName: 'operator-logo',
+        maxBytes: 2 * 1024 * 1024,
+        allowPdf: false,
+        allowImages: true,
+      });
+      logoData = validatedLogo.buffer;
+      logoMime = validatedLogo.mime;
+    } catch (uploadErr) {
+      throw httpError(uploadErr.message || 'Invalid operator logo image.', 400);
+    }
   }
 
   const marginPercentToNumber = (value, defaultVal, label) => {
@@ -3370,9 +3492,19 @@ async function updateOperator(request, response, operatorId) {
   let logoData = null;
   let logoMime = null;
   if (input.logoData || input.logo_data_b64) {
-    logoData = Buffer.from(input.logoData || input.logo_data_b64, 'base64');
-    logoMime = String(input.logoMime || input.logo_mime || 'image/png').trim();
-    if (logoData.length > 2 * 1024 * 1024) throw httpError('Operator logo must be under 2 MB.', 400);
+    try {
+      const validatedLogo = decodeAndValidateUpload({
+        base64Input: input.logoData || input.logo_data_b64,
+        fileName: 'operator-logo',
+        maxBytes: 2 * 1024 * 1024,
+        allowPdf: false,
+        allowImages: true,
+      });
+      logoData = validatedLogo.buffer;
+      logoMime = validatedLogo.mime;
+    } catch (uploadErr) {
+      throw httpError(uploadErr.message || 'Invalid operator logo image.', 400);
+    }
   }
   const resetLogo = Boolean(input.resetLogo || input.reset_logo);
   let logoUpdateClause = '';
@@ -3544,6 +3676,7 @@ async function changeManagedUserPassword(request, response, userId) {
     await client.query('UPDATE user_sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL', [userId]);
     await client.query('INSERT INTO admin_audit_logs (admin_user_id, action, target_type, target_id, details) VALUES ($1,$2,$3,$4,$5)', [admin.id, 'user_password_changed', 'user', userId, {}]);
     await client.query('COMMIT');
+    invalidateUserSessionsFromCache(userId);
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;
@@ -3564,6 +3697,7 @@ async function setManagedUserStatus(request, response, userId) {
     if (input.status !== 'active') await client.query('UPDATE user_sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL', [userId]);
     await client.query('INSERT INTO admin_audit_logs (admin_user_id, action, target_type, target_id, details) VALUES ($1,$2,$3,$4,$5)', [admin.id, `user_${input.status}`, 'user', userId, {}]);
     await client.query('COMMIT');
+    if (input.status !== 'active') invalidateUserSessionsFromCache(userId);
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;
@@ -3583,6 +3717,7 @@ async function deleteManagedUser(request, response, userId) {
     await client.query('UPDATE user_sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL', [userId]);
     await client.query('INSERT INTO admin_audit_logs (admin_user_id, action, target_type, target_id, details) VALUES ($1,$2,$3,$4,$5)', [admin.id, 'user_deleted', 'user', userId, { softDelete: true }]);
     await client.query('COMMIT');
+    invalidateUserSessionsFromCache(userId);
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;
@@ -3672,12 +3807,7 @@ async function updateManagedUserConfigure(request, response, userId) {
   const callbackUrl = String(input.callbackUrl || '').trim();
   if (callbackUrl) {
     if (callbackUrl.length > 2000) throw httpError('Callback URL cannot exceed 2000 characters.', 400);
-    try {
-      const u = new URL(callbackUrl);
-      if (!['http:', 'https:'].includes(u.protocol)) throw new Error();
-    } catch {
-      throw httpError('Please enter a valid HTTP/HTTPS Callback URL.', 400);
-    }
+    await assertSafePublicUrl(callbackUrl);
   }
 
   let apiToken = String(input.apiToken || '').trim();
@@ -3761,6 +3891,9 @@ async function addManagedUserSellerApi(request, response, userId) {
 
   if (!name || name.length > 100) throw httpError('API Name must be between 1 and 100 characters.', 400);
   if (!rechargeUrl && !balanceUrl) throw httpError('At least Recharge URL or Balance URL is required.', 400);
+  if (balanceUrl) await assertSafePublicUrl(balanceUrl);
+  if (rechargeUrl) await assertSafePublicUrl(rechargeUrl);
+  if (statusUrl) await assertSafePublicUrl(statusUrl);
 
   const configToStore = {
     url: balanceUrl || rechargeUrl,
@@ -3783,10 +3916,11 @@ async function addManagedUserSellerApi(request, response, userId) {
     } : null,
   };
 
+  const cbToken = crypto.randomBytes(24).toString('hex');
   const saved = await db.query(
     `INSERT INTO seller_api_settings
-     (user_id, name, short_name, services, mode, config_ciphertext, balance_value, balance_key, is_active, is_admin_approved, approval_status, approved_at, reviewed_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, true, 'approved', now(), $10)
+     (user_id, name, short_name, services, mode, config_ciphertext, balance_value, balance_key, is_active, is_admin_approved, approval_status, approved_at, reviewed_by, callback_token)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, true, 'approved', now(), $10, $11)
      RETURNING id`,
     [
       userId,
@@ -3799,6 +3933,7 @@ async function addManagedUserSellerApi(request, response, userId) {
       balanceKey,
       isActive,
       admin.id,
+      cbToken,
     ],
   );
 
@@ -3882,7 +4017,7 @@ async function handleSwitchToUser(request, response, userId) {
 
   try {
     await db.query(
-      `INSERT INTO audit_logs (admin_id, action, target_type, target_id, details)
+      `INSERT INTO admin_audit_logs (admin_user_id, action, target_type, target_id, details)
        VALUES ($1, 'admin_switch_to_user', 'user', $2, $3)`,
       [admin.id, targetUser.id, JSON.stringify({ userId: targetUser.username, name: targetUser.name })],
     );
@@ -3913,6 +4048,7 @@ async function handleSwitchBackToAdmin(request, response) {
 
   if (userToken) {
     const userTokenHash = crypto.createHash('sha256').update(userToken).digest();
+    invalidateSessionCache('user:' + userTokenHash.toString('hex'));
     await db.query(
       `UPDATE user_sessions SET revoked_at = now() WHERE token_hash = $1 AND impersonated_by IS NOT NULL`,
       [userTokenHash],
@@ -4501,17 +4637,17 @@ async function handleRequest(request, response) {
       const apiId = callbackMatch[1];
       const clientIp = getClientIp(request);
       const queryParams = Object.fromEntries(url.searchParams.entries());
-      
+
       let postBody = {};
       if (request.method === 'POST') {
         try {
-          postBody = await readJson(request);
+          postBody = await readWebhookPayload(request);
         } catch {}
       }
       const incomingPayload = { ...queryParams, ...postBody };
 
       const row = await db.query(
-        'SELECT id, name, callback_ip, config_ciphertext FROM seller_api_settings WHERE id = $1 AND deleted_at IS NULL',
+        'SELECT id, name, callback_ip, callback_token, is_admin_approved, config_ciphertext FROM seller_api_settings WHERE id = $1 AND deleted_at IS NULL',
         [apiId],
       );
       if (!row.rowCount) {
@@ -4520,14 +4656,32 @@ async function handleRequest(request, response) {
         return;
       }
 
-      const allowedIp = (row.rows[0].callback_ip || '').trim();
-      if (allowedIp && !allowedIp.split(',').map(s => s.trim()).includes(clientIp) && clientIp !== '127.0.0.1') {
-        console.warn(`[CALLBACK WARNING] IP ${clientIp} not in whitelist (${allowedIp}) for API ${row.rows[0].name}`);
+      const callbackRow = row.rows[0];
+
+      // 1. Strict callback authentication: verify per-API callback_token AND callback_ip (if configured)
+      const providedCbToken = String(
+        incomingPayload.token || incomingPayload.cb_token || request.headers['x-callback-token'] || '',
+      ).trim();
+      const expectedCbToken = String(callbackRow.callback_token || '').trim();
+      if (!expectedCbToken || !providedCbToken || !constantTimeEqual(providedCbToken, expectedCbToken)) {
+        console.warn(`[CALLBACK REJECTED] Invalid or missing callback token for API ${callbackRow.name} (${apiId}) from IP ${clientIp}`);
+        sendJson(response, 403, { error: 'Invalid or missing callback authentication token.' });
+        statusCode = 403;
+        return;
       }
 
-      console.log(`[CALLBACK RECEIVED] API ${row.rows[0].name} (${apiId}) from IP ${clientIp}:`, incomingPayload);
+      const allowedIp = (callbackRow.callback_ip || '').trim();
+      if (allowedIp) {
+        const ipList = allowedIp.split(',').map((s) => s.replace(/^::ffff:/i, '').trim().toLowerCase()).filter(Boolean);
+        const normClientIp = String(clientIp || '').replace(/^::ffff:/i, '').trim().toLowerCase();
+        if (!ipList.includes(normClientIp)) {
+          console.warn(`[CALLBACK REJECTED] IP ${clientIp} not in whitelist (${allowedIp}) for API ${callbackRow.name}`);
+          sendJson(response, 403, { error: `Callback IP ${clientIp} is not authorized.` });
+          statusCode = 403;
+          return;
+        }
+      }
 
-      const callbackRow = row.rows[0];
       let config = {};
       try {
         config = decryptSellerApiConfig(callbackRow.config_ciphertext);
@@ -4543,201 +4697,287 @@ async function handleRequest(request, response) {
 
       const ourTxnId = String(extractValueByPath(incomingPayload, ourTxnKey) || incomingPayload.refId || incomingPayload.ref_id || incomingPayload.agentid || incomingPayload.recharge_id || incomingPayload.txnid || '').trim();
       const supplierTxnId = String(extractValueByPath(incomingPayload, supplierTxnKey) || incomingPayload.txnId || incomingPayload.txn_id || incomingPayload.rpid || incomingPayload.supplier_id || '').trim();
-      const operatorTxnId = String(extractValueByPath(incomingPayload, operatorTxnKey) || incomingPayload.operatorId || incomingPayload.operator_id || incomingPayload.opid || incomingPayload.opt_id || incomingPayload.operator_id || incomingPayload.op_ref || supplierTxnId).trim();
+      const operatorTxnId = String(extractValueByPath(incomingPayload, operatorTxnKey) || incomingPayload.operatorId || incomingPayload.operator_id || incomingPayload.opid || incomingPayload.opt_id || incomingPayload.op_ref || supplierTxnId).trim();
       const statusVal = String(extractValueByPath(incomingPayload, statusKey) || incomingPayload.status || '').trim().toUpperCase();
 
       let matchedOrderId = null;
       let orderUpdated = false;
+      let settledBuyerCb = null;
+      let cbOutcomeStatus = null;
 
       if (ourTxnId || supplierTxnId) {
-        const orderRes = await db.query(
-          `SELECT id, user_id, amount_minor, cost_minor, margin_minor, status, provider_reference, idempotency_key,
-                  seller_user_id, seller_api_id, seller_margin_minor, mobile_number
-           FROM recharge_orders
-           WHERE (id::text = $1 OR idempotency_key = $1 OR provider_reference = $1 OR provider_reference = $2)
-           LIMIT 1`,
-          [ourTxnId, supplierTxnId],
-        );
+        const cbClient = await db.connect();
+        try {
+          await cbClient.query('BEGIN');
 
-        if (orderRes.rowCount > 0) {
-          const order = orderRes.rows[0];
-          matchedOrderId = order.id;
-
-          let newDbStatus = order.status;
-          if (successVal.includes(statusVal)) {
-            newDbStatus = 'successful';
-          } else if (failureVal.includes(statusVal)) {
-            newDbStatus = 'failed';
+          // Bind strictly to seller_api_id = apiId and acquire row-level FOR UPDATE lock
+          const matchClauses = [];
+          const matchParams = [apiId];
+          if (ourTxnId) {
+            matchParams.push(ourTxnId);
+            const p = `$${matchParams.length}`;
+            matchClauses.push(`(id::text = ${p} OR idempotency_key = ${p} OR provider_reference = ${p})`);
+          }
+          if (supplierTxnId) {
+            matchParams.push(supplierTxnId);
+            const p = `$${matchParams.length}`;
+            matchClauses.push(`(provider_reference = ${p})`);
           }
 
-          // If recharge failed, refund buyer
-          const cbWalletMode = await getWalletMode(db);
-          const isCbSeparate = (cbWalletMode === 'separate');
-
-          if (newDbStatus === 'failed' && order.status !== 'failed' && order.status !== 'refunded') {
-            // Check if buyer margin was already credited (e.g. if order was created successful or credited earlier)
-            const marginEntryRes = await db.query(
-              "SELECT 1 FROM wallet_entries WHERE (idempotency_key = $1 OR idempotency_key = $2) LIMIT 1",
-              [`rech_comm_${order.idempotency_key}`, `cb_comm_${order.id}`],
-            );
-            const marginWasCredited = marginEntryRes.rowCount > 0;
-            const refundAmount = marginWasCredited
-              ? BigInt(order.cost_minor || order.amount_minor)
-              : BigInt(order.amount_minor);
-
-            // Auto-provision buyer wallet to ensure refund credit is not dropped
-            await db.query(
-              "INSERT INTO wallets (user_id, currency) VALUES ($1, 'INR') ON CONFLICT (user_id, currency) DO NOTHING",
-              [order.user_id],
-            );
-
-            if (isCbSeparate) {
-              await db.query(
-                "UPDATE wallets SET buyer_balance_minor = buyer_balance_minor + $1, balance_minor = balance_minor + $1, updated_at = now() WHERE user_id = $2 AND currency = 'INR'",
-                [refundAmount, order.user_id],
-              );
-            } else {
-              await db.query(
-                "UPDATE wallets SET balance_minor = balance_minor + $1, buyer_balance_minor = balance_minor + $1, updated_at = now() WHERE user_id = $2 AND currency = 'INR'",
-                [refundAmount, order.user_id],
-              );
-            }
-            await db.query(
-              `INSERT INTO wallet_entries (wallet_id, user_id, amount_minor, entry_type, reference_type, reference_id, idempotency_key)
-               SELECT id, $1, $2, 'refund', 'recharge_refund', $3, $4
-               FROM wallets WHERE user_id = $1 AND currency = 'INR'`,
-              [order.user_id, refundAmount, order.id, `cb_refund_${order.id}_${Date.now()}`],
-            );
-
-            // If seller was previously credited for this order, debit seller wallet
-            if (order.status === 'successful' && order.seller_user_id) {
-              const amountMinor = BigInt(order.amount_minor || 0);
-              const sMarginMinor = BigInt(order.seller_margin_minor || 0);
-              const sCreditMinor = amountMinor > sMarginMinor ? amountMinor - sMarginMinor : 0n;
-              if (sCreditMinor > 0n) {
-                if (isCbSeparate) {
-                  await db.query(
-                    "UPDATE wallets SET seller_balance_minor = GREATEST(0, seller_balance_minor - $1), balance_minor = GREATEST(0, balance_minor - $1), updated_at = now() WHERE user_id = $2 AND currency = 'INR'",
-                    [sCreditMinor, order.seller_user_id],
-                  );
-                } else {
-                  await db.query(
-                    "UPDATE wallets SET balance_minor = GREATEST(0, balance_minor - $1), seller_balance_minor = GREATEST(0, seller_balance_minor - $1), updated_at = now() WHERE user_id = $2 AND currency = 'INR'",
-                    [sCreditMinor, order.seller_user_id],
-                  );
-                }
-                await db.query(
-                  `INSERT INTO wallet_entries (wallet_id, user_id, amount_minor, entry_type, reference_type, reference_id, idempotency_key, description)
-                   SELECT id, $1, $2, 'debit', 'recharge_failed_seller_reversal', $3, $4, $5
-                   FROM wallets WHERE user_id = $1 AND currency = 'INR'`,
-                  [order.seller_user_id, sCreditMinor, order.id, `cb_seller_rev_${order.id}_${Date.now()}`, `Recharge Failed Reversal (${order.mobile_number || ''})`],
-                );
-              }
-            }
-          }
-
-          // If recharge transitioned to successful from pending/processing:
-          // 1. Credit buyer margin (which was withheld while pending)
-          // 2. Credit seller wallet with sale proceeds
-          if (newDbStatus === 'successful' && order.status !== 'successful') {
-            const buyerCommissionMinor = BigInt(order.margin_minor || 0);
-            if (buyerCommissionMinor > 0n) {
-              const commIdempKey = `cb_comm_${order.id}`;
-              const existingComm = await db.query(
-                "SELECT 1 FROM wallet_entries WHERE (idempotency_key = $1 OR idempotency_key = $2) LIMIT 1",
-                [`rech_comm_${order.idempotency_key}`, commIdempKey],
-              );
-              if (existingComm.rowCount === 0) {
-                await db.query(
-                  "INSERT INTO wallets (user_id, currency) VALUES ($1, 'INR') ON CONFLICT (user_id, currency) DO NOTHING",
-                  [order.user_id],
-                );
-                if (isCbSeparate) {
-                  await db.query(
-                    "UPDATE wallets SET buyer_balance_minor = buyer_balance_minor + $1, balance_minor = balance_minor + $1, updated_at = now() WHERE user_id = $2 AND currency = 'INR'",
-                    [buyerCommissionMinor, order.user_id],
-                  );
-                } else {
-                  await db.query(
-                    "UPDATE wallets SET balance_minor = balance_minor + $1, buyer_balance_minor = balance_minor + $1, updated_at = now() WHERE user_id = $2 AND currency = 'INR'",
-                    [buyerCommissionMinor, order.user_id],
-                  );
-                }
-                await db.query(
-                  `INSERT INTO wallet_entries (wallet_id, user_id, amount_minor, entry_type, reference_type, idempotency_key, description)
-                   SELECT id, $1, $2, 'credit', 'buyer_margin', $3, 'buyer margin'
-                   FROM wallets WHERE user_id = $1 AND currency = 'INR'
-                   ON CONFLICT (wallet_id, idempotency_key) DO NOTHING`,
-                  [order.user_id, buyerCommissionMinor, commIdempKey],
-                );
-              }
-            }
-
-            // Credit seller wallet
-            if (order.seller_user_id) {
-              await db.query(
-                "INSERT INTO wallets (user_id, currency) VALUES ($1, 'INR') ON CONFLICT (user_id, currency) DO NOTHING",
-                [order.seller_user_id],
-              );
-              const amountMinor = BigInt(order.amount_minor || 0);
-              const sMarginMinor = BigInt(order.seller_margin_minor || 0);
-              const sCreditMinor = amountMinor > sMarginMinor ? amountMinor - sMarginMinor : 0n;
-              if (sCreditMinor > 0n) {
-                if (isCbSeparate) {
-                  await db.query(
-                    "UPDATE wallets SET seller_balance_minor = seller_balance_minor + $1, balance_minor = balance_minor + $1, updated_at = now() WHERE user_id = $2 AND currency = 'INR'",
-                    [sCreditMinor, order.seller_user_id],
-                  );
-                } else {
-                  await db.query(
-                    "UPDATE wallets SET balance_minor = balance_minor + $1, seller_balance_minor = seller_balance_minor + $1, updated_at = now() WHERE user_id = $2 AND currency = 'INR'",
-                    [sCreditMinor, order.seller_user_id],
-                  );
-                }
-                await db.query(
-                  `INSERT INTO wallet_entries (wallet_id, user_id, amount_minor, entry_type, reference_type, reference_id, idempotency_key, description)
-                   SELECT id, $1, $2, 'credit', 'seller_sales_credit', $3, $4, $5
-                   FROM wallets WHERE user_id = $1 AND currency = 'INR'`,
-                  [order.seller_user_id, sCreditMinor, order.id, `cb_seller_cred_${order.id}`, `Recharge Sale Credit (${order.mobile_number || ''})`],
-                );
-              }
-            }
-
-            // P2A Buyer Billing GST hold when pending recharge confirms as successful
-            const bMetaRes = await db.query('SELECT gst_type, state FROM users WHERE id = $1', [order.user_id]).catch(() => ({ rows: [] }));
-            const bMeta = bMetaRes.rows[0] || {};
-            if ((order.gst_type || bMeta.gst_type) === 'P2A') {
-              await holdP2aBuyerBillingGst(db, {
-                userId: order.user_id,
-                orderId: order.id,
-                billingAmountMinor: order.amount_minor,
-                createdAt: order.created_at || new Date(),
-                decryptServiceConfig,
-                userState: bMeta.state || '',
-              }).catch(() => {});
-            }
-          }
-
-          await db.query(
-            `UPDATE recharge_orders
-             SET status = $1,
-                 provider_reference = COALESCE(NULLIF($2, ''), provider_reference),
-                 response_payload = $3,
-                 updated_at = now()
-             WHERE id = $4`,
-            [newDbStatus, operatorTxnId || supplierTxnId, JSON.stringify(incomingPayload), order.id],
+          const orderRes = await cbClient.query(
+            `SELECT id, user_id, operator_code, amount_minor, cost_minor, margin_minor, status, dispute_status,
+                    provider_reference, idempotency_key, seller_user_id, seller_api_id, seller_margin_minor,
+                    buyer_margin_percent, mobile_number, gst_type, created_at
+             FROM recharge_orders
+             WHERE seller_api_id = $1 AND (${matchClauses.join(' OR ')})
+             FOR UPDATE`,
+            matchParams,
           );
-          orderUpdated = true;
-          const apiToTest = order.seller_api_id || apiId;
-          if (newDbStatus === 'successful') {
-            if (apiToTest) {
-              handleSellerApiSuccess(db, apiToTest).catch(() => {});
+
+          if (orderRes.rowCount > 0) {
+            const order = orderRes.rows[0];
+            matchedOrderId = order.id;
+            const prevStatus = String(order.status || '').toLowerCase();
+
+            let newDbStatus = prevStatus;
+            if (successVal.includes(statusVal)) {
+              newDbStatus = 'successful';
+            } else if (failureVal.includes(statusVal)) {
+              newDbStatus = 'failed';
             }
-          } else if (newDbStatus === 'failed') {
-            if (apiToTest) {
-              handleSellerApiFailure(db, apiToTest).catch(() => {});
-              checkAndSuspendSellerApiOnDailyRefund(db, apiToTest).catch(() => {});
+
+            // Never revive already failed/refunded orders back to successful without buyer re-debit
+            if ((prevStatus === 'failed' || prevStatus === 'refunded') && newDbStatus === 'successful') {
+              newDbStatus = prevStatus;
             }
+
+            const cbWalletMode = await getWalletMode(cbClient);
+            const isCbSeparate = (cbWalletMode === 'separate');
+            const sanitizedPayload = { ...incomingPayload };
+            delete sanitizedPayload.token;
+            delete sanitizedPayload.cb_token;
+
+            if (newDbStatus === 'failed' && prevStatus !== 'failed' && prevStatus !== 'refunded') {
+              const marginEntryRes = await cbClient.query(
+                "SELECT 1 FROM wallet_entries WHERE idempotency_key IN ($1, $2, $3) LIMIT 1",
+                [`rech_comm_${order.idempotency_key}`, `cb_comm_${order.id}`, `adm_succ_comm_${order.id}`],
+              );
+              const marginWasCredited = marginEntryRes.rowCount > 0;
+              const refundAmount = marginWasCredited
+                ? BigInt(order.cost_minor || order.amount_minor)
+                : BigInt(order.amount_minor);
+
+              await cbClient.query(
+                "INSERT INTO wallets (user_id, currency) VALUES ($1, 'INR') ON CONFLICT (user_id, currency) DO NOTHING",
+                [order.user_id],
+              );
+              await cbClient.query("SELECT id FROM wallets WHERE user_id = $1 AND currency = 'INR' FOR UPDATE", [order.user_id]);
+
+              if (isCbSeparate) {
+                await cbClient.query(
+                  "UPDATE wallets SET buyer_balance_minor = buyer_balance_minor + $1, balance_minor = balance_minor + $1, updated_at = now() WHERE user_id = $2 AND currency = 'INR'",
+                  [refundAmount, order.user_id],
+                );
+              } else {
+                await cbClient.query(
+                  "UPDATE wallets SET balance_minor = balance_minor + $1, buyer_balance_minor = balance_minor + $1, updated_at = now() WHERE user_id = $2 AND currency = 'INR'",
+                  [refundAmount, order.user_id],
+                );
+              }
+              await cbClient.query(
+                `INSERT INTO wallet_entries (wallet_id, user_id, amount_minor, entry_type, reference_type, reference_id, idempotency_key, description)
+                 SELECT id, $1, $2, 'refund', 'recharge_refund', $3, $4, $5
+                 FROM wallets WHERE user_id = $1 AND currency = 'INR'
+                 ON CONFLICT (wallet_id, idempotency_key) DO NOTHING`,
+                [order.user_id, refundAmount, order.id, `cb_refund_${order.id}`, `Provider Callback Refund (${order.mobile_number || ''})`],
+              );
+
+              if (prevStatus === 'successful' && order.seller_user_id) {
+                const amountMinor = BigInt(order.amount_minor || 0);
+                const sMarginMinor = BigInt(order.seller_margin_minor || 0);
+                const sCreditMinor = amountMinor > sMarginMinor ? amountMinor - sMarginMinor : 0n;
+                if (sCreditMinor > 0n) {
+                  await cbClient.query(
+                    "SELECT id FROM wallets WHERE user_id = $1 AND currency = 'INR' FOR UPDATE",
+                    [order.seller_user_id],
+                  );
+                  if (isCbSeparate) {
+                    await cbClient.query(
+                      "UPDATE wallets SET seller_balance_minor = GREATEST(0, seller_balance_minor - $1), balance_minor = GREATEST(0, balance_minor - $1), updated_at = now() WHERE user_id = $2 AND currency = 'INR'",
+                      [sCreditMinor, order.seller_user_id],
+                    );
+                  } else {
+                    await cbClient.query(
+                      "UPDATE wallets SET balance_minor = GREATEST(0, balance_minor - $1), seller_balance_minor = GREATEST(0, seller_balance_minor - $1), updated_at = now() WHERE user_id = $2 AND currency = 'INR'",
+                      [sCreditMinor, order.seller_user_id],
+                    );
+                  }
+                  await cbClient.query(
+                    `INSERT INTO wallet_entries (wallet_id, user_id, amount_minor, entry_type, reference_type, reference_id, idempotency_key, description)
+                     SELECT id, $1, $2, 'debit', 'recharge_failed_seller_reversal', $3, $4, $5
+                     FROM wallets WHERE user_id = $1 AND currency = 'INR'
+                     ON CONFLICT (wallet_id, idempotency_key) DO NOTHING`,
+                    [order.seller_user_id, sCreditMinor, order.id, `cb_seller_rev_${order.id}`, `Recharge Failed Reversal (${order.mobile_number || ''})`],
+                  );
+                }
+              }
+
+              await releaseOrderP2aBuyerGstHold(cbClient, { orderId: order.id });
+              await releaseDisputeLien(cbClient, { orderId: order.id, reason: 'Order failed via provider callback' });
+              await cbClient.query(
+                `UPDATE recharge_orders
+                 SET status = 'failed',
+                     dispute_status = CASE WHEN dispute_status = 'pending' THEN 'accepted' ELSE dispute_status END,
+                     dispute_resolution_note = CASE WHEN dispute_status = 'pending' THEN 'Auto-accepted via provider FAILED callback' ELSE dispute_resolution_note END,
+                     provider_reference = COALESCE(NULLIF($1, ''), provider_reference),
+                     response_payload = $2,
+                     updated_at = now()
+                 WHERE id = $3`,
+                [operatorTxnId || supplierTxnId, JSON.stringify(sanitizedPayload), order.id],
+              );
+              await cbClient.query(
+                `UPDATE recharge_disputes SET status = 'accepted', resolution_note = 'Auto-accepted via provider FAILED callback', resolved_at = now()
+                 WHERE order_id = $1 AND status = 'pending'`,
+                [order.id],
+              );
+              orderUpdated = true;
+              cbOutcomeStatus = 'failed';
+            } else if (newDbStatus === 'successful' && (prevStatus === 'pending' || prevStatus === 'processing')) {
+              const buyerCommissionMinor = BigInt(order.margin_minor || 0);
+              await cbClient.query(
+                "INSERT INTO wallets (user_id, currency) VALUES ($1, 'INR') ON CONFLICT (user_id, currency) DO NOTHING",
+                [order.user_id],
+              );
+              await cbClient.query("SELECT id FROM wallets WHERE user_id = $1 AND currency = 'INR' FOR UPDATE", [order.user_id]);
+
+              if (buyerCommissionMinor > 0n) {
+                const commIdempKey = `cb_comm_${order.id}`;
+                const existingComm = await cbClient.query(
+                  "SELECT 1 FROM wallet_entries WHERE idempotency_key IN ($1, $2, $3) LIMIT 1",
+                  [`rech_comm_${order.idempotency_key}`, commIdempKey, `adm_succ_comm_${order.id}`],
+                );
+                if (existingComm.rowCount === 0) {
+                  if (isCbSeparate) {
+                    await cbClient.query(
+                      "UPDATE wallets SET buyer_balance_minor = buyer_balance_minor + $1, balance_minor = balance_minor + $1, updated_at = now() WHERE user_id = $2 AND currency = 'INR'",
+                      [buyerCommissionMinor, order.user_id],
+                    );
+                  } else {
+                    await cbClient.query(
+                      "UPDATE wallets SET balance_minor = balance_minor + $1, buyer_balance_minor = balance_minor + $1, updated_at = now() WHERE user_id = $2 AND currency = 'INR'",
+                      [buyerCommissionMinor, order.user_id],
+                    );
+                  }
+                  await cbClient.query(
+                    `INSERT INTO wallet_entries (wallet_id, user_id, amount_minor, entry_type, reference_type, idempotency_key, description)
+                     SELECT id, $1, $2, 'credit', 'buyer_margin', $3, 'buyer margin'
+                     FROM wallets WHERE user_id = $1 AND currency = 'INR'
+                     ON CONFLICT (wallet_id, idempotency_key) DO NOTHING`,
+                    [order.user_id, buyerCommissionMinor, commIdempKey],
+                  );
+                }
+              }
+
+              if (order.seller_user_id) {
+                await cbClient.query(
+                  "INSERT INTO wallets (user_id, currency) VALUES ($1, 'INR') ON CONFLICT (user_id, currency) DO NOTHING",
+                  [order.seller_user_id],
+                );
+                await cbClient.query("SELECT id FROM wallets WHERE user_id = $1 AND currency = 'INR' FOR UPDATE", [order.seller_user_id]);
+                const amountMinor = BigInt(order.amount_minor || 0);
+                const sMarginMinor = BigInt(order.seller_margin_minor || 0);
+                const sCreditMinor = amountMinor > sMarginMinor ? amountMinor - sMarginMinor : 0n;
+                if (sCreditMinor > 0n) {
+                  if (isCbSeparate) {
+                    await cbClient.query(
+                      "UPDATE wallets SET seller_balance_minor = seller_balance_minor + $1, balance_minor = balance_minor + $1, updated_at = now() WHERE user_id = $2 AND currency = 'INR'",
+                      [sCreditMinor, order.seller_user_id],
+                    );
+                  } else {
+                    await cbClient.query(
+                      "UPDATE wallets SET balance_minor = balance_minor + $1, seller_balance_minor = seller_balance_minor + $1, updated_at = now() WHERE user_id = $2 AND currency = 'INR'",
+                      [sCreditMinor, order.seller_user_id],
+                    );
+                  }
+                  await cbClient.query(
+                    `INSERT INTO wallet_entries (wallet_id, user_id, amount_minor, entry_type, reference_type, reference_id, idempotency_key, description)
+                     SELECT id, $1, $2, 'credit', 'seller_sales_credit', $3, $4, $5
+                     FROM wallets WHERE user_id = $1 AND currency = 'INR'
+                     ON CONFLICT (wallet_id, idempotency_key) DO NOTHING`,
+                    [order.seller_user_id, sCreditMinor, order.id, `cb_seller_cred_${order.id}`, `Recharge Sale Credit (${order.mobile_number || ''})`],
+                  );
+                }
+              }
+
+              const bMetaRes = await cbClient.query('SELECT gst_type, state, callback_url FROM users WHERE id = $1', [order.user_id]);
+              const bMeta = bMetaRes.rows[0] || {};
+              if ((order.gst_type || bMeta.gst_type) === 'P2A') {
+                const admStateRes = await cbClient.query("SELECT state FROM users WHERE role = 'admin' AND state IS NOT NULL AND state <> '' LIMIT 1");
+                await holdP2aBuyerBillingGst(cbClient, {
+                  userId: order.user_id,
+                  orderId: order.id,
+                  billingAmountMinor: order.amount_minor,
+                  createdAt: order.created_at || new Date(),
+                  decryptServiceConfig,
+                  userState: bMeta.state || '',
+                  adminState: admStateRes.rows[0]?.state || 'Uttar Pradesh',
+                });
+              }
+
+              await cbClient.query(
+                `UPDATE recharge_orders
+                 SET status = 'successful',
+                     provider_reference = COALESCE(NULLIF($1, ''), provider_reference),
+                     response_payload = $2,
+                     updated_at = now()
+                 WHERE id = $3`,
+                [operatorTxnId || supplierTxnId, JSON.stringify(sanitizedPayload), order.id],
+              );
+              orderUpdated = true;
+              cbOutcomeStatus = 'successful';
+            }
+
+            if (orderUpdated && (prevStatus === 'pending' || prevStatus === 'processing')) {
+              const buyerCbRow = await cbClient.query('SELECT callback_url FROM users WHERE id = $1', [order.user_id]);
+              const cbUrl = buyerCbRow.rows[0]?.callback_url || '';
+              if (cbUrl) {
+                settledBuyerCb = {
+                  callbackUrl: cbUrl,
+                  orderId: order.id,
+                  payload: {
+                    status: newDbStatus === 'successful' ? 'SUCCESS' : 'FAILED',
+                    recharge_id: order.id,
+                    ref_id: order.idempotency_key,
+                    operator: order.operator_code,
+                    number: order.mobile_number,
+                    amount: (Number(order.amount_minor) / 100).toFixed(2),
+                    buyer_margin: newDbStatus === 'successful' ? Number(order.buyer_margin_percent || 0).toFixed(2) : '0.00',
+                    opt_id: operatorTxnId || supplierTxnId || order.provider_reference || '',
+                    statuscode: newDbStatus === 'successful' ? '0' : '1',
+                  },
+                };
+              }
+            }
+          }
+
+          await cbClient.query('COMMIT');
+        } catch (cbErr) {
+          await cbClient.query('ROLLBACK').catch(() => {});
+          throw cbErr;
+        } finally {
+          cbClient.release();
+        }
+
+        if (orderUpdated) {
+          const apiToTest = callbackRow.id;
+          if (cbOutcomeStatus === 'successful') {
+            handleSellerApiSuccess(db, apiToTest).catch(() => {});
+          } else if (cbOutcomeStatus === 'failed') {
+            handleSellerApiFailure(db, apiToTest).catch(() => {});
+            checkAndSuspendSellerApiOnDailyRefund(db, apiToTest).catch(() => {});
+          }
+          if (settledBuyerCb) {
+            dispatchBuyerCallback(settledBuyerCb).catch(() => {});
           }
         }
       }
@@ -4745,10 +4985,9 @@ async function handleRequest(request, response) {
       sendJson(response, 200, {
         status: 'SUCCESS',
         message: 'Callback received and acknowledged successfully.',
-        apiName: row.rows[0].name,
+        apiName: callbackRow.name,
         matchedOrderId,
         orderUpdated,
-        received: incomingPayload,
         timestamp: new Date().toISOString(),
       });
       statusCode = 200;
@@ -4777,7 +5016,12 @@ async function handleRequest(request, response) {
       return;
     }
     if (url.pathname === '/webservices/api/operator-lookup' || url.pathname === '/webservices/api/operator-look') {
-      await handleBuyerOperatorLookup(request, response, url);
+      sendJson(response, 403, {
+        status: 'FAILURE',
+        errorcode: 'ERR_FORBIDDEN',
+        message: 'Operator & Circle Lookup API is disabled for external/user access and runs internally for Admin & Recharge processing only.',
+      });
+      statusCode = 403;
       return;
     }
     if (url.pathname === '/api/buyer/credentials') {
@@ -4848,7 +5092,7 @@ async function handleRequest(request, response) {
         if (session.role !== 'user') throw httpError('User access required.', 403);
         const saved = await db.query(
           `SELECT s.id, s.name, s.short_name, s.services, s.mode, s.balance_value, s.balance_key, s.last_balance_at,
-                  s.is_active, s.is_admin_approved, s.approval_status, s.rejection_reason, s.callback_ip, s.valid_till, s.config_ciphertext, s.created_at,
+                  s.is_active, s.is_admin_approved, s.approval_status, s.rejection_reason, s.callback_ip, s.callback_token, s.valid_till, s.config_ciphertext, s.created_at,
                   u.name as owner_name, u.phone_ciphertext as owner_phone_cipher, u.username as owner_username
            FROM seller_api_settings s
            JOIN users u ON u.id = s.user_id
@@ -4856,7 +5100,7 @@ async function handleRequest(request, response) {
            ORDER BY s.created_at DESC`,
           [session.id],
         );
-        const host = request.headers.host || '127.0.0.1:3000';
+        const baseUrl = getSafePublicBaseUrl(request);
         const serverIp = getServerIp();
 
         const items = saved.rows.map((row) => {
@@ -4882,7 +5126,7 @@ async function handleRequest(request, response) {
             ? `${row.owner_name} ~ ${ownerPhone || row.owner_username || ''}`
             : (row.owner_username || 'User');
 
-          const callbackUrl = `http://${host}/CallBack/${row.id}`;
+          const callbackUrl = `${baseUrl}/CallBack/${row.id}?token=${encodeURIComponent(row.callback_token || '')}`;
 
           return {
             id: row.id,
@@ -4956,20 +5200,20 @@ async function handleRequest(request, response) {
               statusCode = 304;
               return true;
             }
-            const headers = {
-              'content-type': asset.mime || 'image/png',
-              'content-length': asset.data.length,
-              'cache-control': cacheHeader,
-              'x-content-type-options': 'nosniff',
-            };
-            if (asset.etag) headers.etag = asset.etag;
-            response.writeHead(200, headers);
+            const mediaHeaders = buildSafeDownloadHeaders({
+              buffer: asset.data,
+              storedMime: asset.mime,
+              fileName: assetKey,
+              cacheControl: cacheHeader,
+            });
+            if (asset.etag) mediaHeaders.etag = asset.etag;
+            response.writeHead(200, mediaHeaders);
             response.end(asset.data);
             statusCode = 200;
             return true;
           }
-          if (asset && asset.url) {
-            response.writeHead(302, { location: asset.url });
+          if (asset && asset.url && /^https?:\/\//i.test(String(asset.url).trim())) {
+            response.writeHead(302, { location: String(asset.url).trim() });
             response.end();
             statusCode = 302;
             return true;
@@ -5065,18 +5309,18 @@ async function handleRequest(request, response) {
           const res = await db.query('SELECT logo_data, logo_mime, bank_name FROM admin_bank_accounts WHERE id = $1', [bankId]);
           const row = res.rows[0];
           if (row && row.logo_data) {
-            response.writeHead(200, {
-              'content-type': row.logo_mime || 'image/png',
-              'content-length': row.logo_data.length,
-              'cache-control': 'public, max-age=300',
-              'x-content-type-options': 'nosniff',
-            });
+            response.writeHead(200, buildSafeDownloadHeaders({
+              buffer: row.logo_data,
+              storedMime: row.logo_mime,
+              fileName: `bank-${bankId}`,
+              cacheControl: 'public, max-age=300',
+            }));
             response.end(row.logo_data);
             statusCode = 200;
             return;
           }
           const bankName = row?.bank_name || 'BANK';
-          const letter = (bankName.trim().slice(0, 2) || 'BK').toUpperCase();
+          const letter = (bankName.replace(/[^A-Za-z0-9]/g, '').slice(0, 2) || 'BK').toUpperCase();
           const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" rx="8" fill="#1e293b"/><text x="50%" y="54%" font-family="sans-serif" font-weight="700" font-size="20" fill="#38bdf8" text-anchor="middle" dominant-baseline="middle">${letter}</text></svg>`;
           response.writeHead(200, {
             'content-type': 'image/svg+xml; charset=utf-8',
@@ -5096,18 +5340,18 @@ async function handleRequest(request, response) {
           const res = await db.query('SELECT logo_data, logo_mime, operator_name FROM operator_definitions WHERE id = $1', [opId]);
           const row = res.rows[0];
           if (row && row.logo_data) {
-            response.writeHead(200, {
-              'content-type': row.logo_mime || 'image/png',
-              'content-length': row.logo_data.length,
-              'cache-control': 'public, max-age=300',
-              'x-content-type-options': 'nosniff',
-            });
+            response.writeHead(200, buildSafeDownloadHeaders({
+              buffer: row.logo_data,
+              storedMime: row.logo_mime,
+              fileName: `operator-${opId}`,
+              cacheControl: 'public, max-age=300',
+            }));
             response.end(row.logo_data);
             statusCode = 200;
             return;
           }
           const opName = row?.operator_name || 'OP';
-          const letter = (opName.trim().slice(0, 2) || 'OP').toUpperCase();
+          const letter = (opName.replace(/[^A-Za-z0-9]/g, '').slice(0, 2) || 'OP').toUpperCase();
           const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" rx="8" fill="#334155"/><text x="50%" y="54%" font-family="sans-serif" font-weight="700" font-size="20" fill="#fbbf24" text-anchor="middle" dominant-baseline="middle">${letter}</text></svg>`;
           response.writeHead(200, {
             'content-type': 'image/svg+xml; charset=utf-8',
@@ -5171,45 +5415,16 @@ async function handleRequest(request, response) {
         return;
       }
 
-      if (url.pathname === '/logout' || url.pathname === '/user/logout') {
-        const token = readSessionToken(request);
-        if (token) {
-          const tokenHash = crypto.createHash('sha256').update(token).digest();
-          invalidateSessionCache('user:' + tokenHash.toString('hex'));
-          invalidateSessionCache('admin:' + tokenHash.toString('hex'));
-          await db.query('UPDATE user_sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL', [tokenHash]).catch(() => {});
-          await db.query('UPDATE user_login_logs SET logout_at = now() WHERE session_token_hash = $1 AND logout_at IS NULL', [tokenHash]).catch(() => {});
-        }
-        statusCode = 302;
+      if (url.pathname === '/logout' || url.pathname === '/user/logout' || url.pathname === '/admin/logout') {
+        const isAdminLogout = url.pathname === '/admin/logout';
+        const actionTarget = '/api/auth/logout';
+        statusCode = 200;
         response.writeHead(statusCode, {
-          location: '/',
-          'set-cookie': [
-            sessionCookie('', 0),
-            adminSessionCookie('', 0),
-          ],
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none';",
         });
-        response.end();
-        return;
-      }
-
-      if (url.pathname === '/admin/logout') {
-        const token = readSessionToken(request);
-        if (token) {
-          const tokenHash = crypto.createHash('sha256').update(token).digest();
-          invalidateSessionCache('user:' + tokenHash.toString('hex'));
-          invalidateSessionCache('admin:' + tokenHash.toString('hex'));
-          await db.query('UPDATE user_sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL', [tokenHash]).catch(() => {});
-          await db.query('UPDATE user_login_logs SET logout_at = now() WHERE session_token_hash = $1 AND logout_at IS NULL', [tokenHash]).catch(() => {});
-        }
-        statusCode = 302;
-        response.writeHead(statusCode, {
-          location: '/admin/login',
-          'set-cookie': [
-            sessionCookie('', 0),
-            adminSessionCookie('', 0),
-          ],
-        });
-        response.end();
+        response.end(`<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>Sign Out</title></head><body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#f1f5f9;"><form id="loForm" method="post" action="${isAdminLogout ? '/admin/logout' : '/logout'}" style="background:#fff;padding:24px 32px;border-radius:10px;box-shadow:0 4px 20px rgba(0,0,0,.08);text-align:center;"><h3 style="margin-top:0;">Sign Out</h3><p>Click below to safely sign out of your session.</p><button type="submit" style="background:#dc2626;color:#fff;border:0;padding:10px 22px;border-radius:6px;font-weight:700;cursor:pointer;">Confirm Sign Out</button></form></body></html>`);
         return;
       }
 
@@ -5606,7 +5821,7 @@ async function handleRequest(request, response) {
         const user = await getSession(request);
         if (!user) throw httpError('login required', 401);
         const month = String(url.searchParams.get('month') || '').trim();
-        if (!month) throw httpError('Month parameter required', 400);
+        if (!/^\d{4}-\d{2}$/.test(month)) throw httpError('Valid month (YYYY-MM) parameter required', 400);
         const res = await db.query(
           'SELECT file_name, file_mime, file_data FROM seller_gst_invoices WHERE user_id = $1 AND month_year = $2',
           [user.id, month],
@@ -5615,12 +5830,12 @@ async function handleRequest(request, response) {
           throw httpError('Invoice file not found.', 404);
         }
         const file = res.rows[0];
-        response.writeHead(200, {
-          'content-type': file.file_mime || 'application/pdf',
-          'content-disposition': `inline; filename="${encodeURIComponent(file.file_name || 'invoice')}"`,
-          'content-length': file.file_data.length,
-          'cache-control': 'private, max-age=3600',
-        });
+        response.writeHead(200, buildSafeDownloadHeaders({
+          buffer: file.file_data,
+          storedMime: file.file_mime,
+          fileName: file.file_name || 'invoice',
+          cacheControl: 'private, no-store',
+        }));
         response.end(file.file_data);
         statusCode = 200;
         return;
@@ -5630,7 +5845,7 @@ async function handleRequest(request, response) {
         if (!admin) throw httpError('login required', 401);
         if (admin.role !== 'admin') throw httpError('admin access required', 403);
         const invoiceId = String(url.searchParams.get('id') || '').trim();
-        if (!invoiceId) throw httpError('Invoice ID required', 400);
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(invoiceId)) throw httpError('Valid Invoice ID required', 400);
         const res = await db.query(
           'SELECT file_name, file_mime, file_data FROM seller_gst_invoices WHERE id = $1',
           [invoiceId],
@@ -5639,12 +5854,12 @@ async function handleRequest(request, response) {
           throw httpError('Invoice file not found.', 404);
         }
         const file = res.rows[0];
-        response.writeHead(200, {
-          'content-type': file.file_mime || 'application/pdf',
-          'content-disposition': `inline; filename="${encodeURIComponent(file.file_name || 'invoice')}"`,
-          'content-length': file.file_data.length,
-          'cache-control': 'private, max-age=3600',
-        });
+        response.writeHead(200, buildSafeDownloadHeaders({
+          buffer: file.file_data,
+          storedMime: file.file_mime,
+          fileName: file.file_name || 'invoice',
+          cacheControl: 'private, no-store',
+        }));
         response.end(file.file_data);
         statusCode = 200;
         return;
@@ -5653,7 +5868,7 @@ async function handleRequest(request, response) {
         const user = await getSession(request);
         if (!user) throw httpError('login required', 401);
         const month = String(url.searchParams.get('month') || '').trim();
-        if (!month) throw httpError('Month parameter required', 400);
+        if (!/^\d{4}-\d{2}$/.test(month)) throw httpError('Valid month (YYYY-MM) parameter required', 400);
         const res = await db.query(
           'SELECT file_name, file_mime, file_data FROM buyer_commission_invoices WHERE user_id = $1 AND month_year = $2',
           [user.id, month],
@@ -5662,12 +5877,12 @@ async function handleRequest(request, response) {
           throw httpError('Commission invoice file not found.', 404);
         }
         const file = res.rows[0];
-        response.writeHead(200, {
-          'content-type': file.file_mime || 'application/pdf',
-          'content-disposition': `inline; filename="${encodeURIComponent(file.file_name || 'commission-invoice')}"`,
-          'content-length': file.file_data.length,
-          'cache-control': 'private, max-age=3600',
-        });
+        response.writeHead(200, buildSafeDownloadHeaders({
+          buffer: file.file_data,
+          storedMime: file.file_mime,
+          fileName: file.file_name || 'commission-invoice',
+          cacheControl: 'private, no-store',
+        }));
         response.end(file.file_data);
         statusCode = 200;
         return;
@@ -5677,7 +5892,7 @@ async function handleRequest(request, response) {
         if (!admin) throw httpError('login required', 401);
         if (admin.role !== 'admin') throw httpError('admin access required', 403);
         const invoiceId = String(url.searchParams.get('id') || '').trim();
-        if (!invoiceId) throw httpError('Invoice ID required', 400);
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(invoiceId)) throw httpError('Valid Invoice ID required', 400);
         const res = await db.query(
           'SELECT file_name, file_mime, file_data FROM buyer_commission_invoices WHERE id = $1',
           [invoiceId],
@@ -5686,12 +5901,12 @@ async function handleRequest(request, response) {
           throw httpError('Commission invoice file not found.', 404);
         }
         const file = res.rows[0];
-        response.writeHead(200, {
-          'content-type': file.file_mime || 'application/pdf',
-          'content-disposition': `inline; filename="${encodeURIComponent(file.file_name || 'commission-invoice')}"`,
-          'content-length': file.file_data.length,
-          'cache-control': 'private, max-age=3600',
-        });
+        response.writeHead(200, buildSafeDownloadHeaders({
+          buffer: file.file_data,
+          storedMime: file.file_mime,
+          fileName: file.file_name || 'commission-invoice',
+          cacheControl: 'private, no-store',
+        }));
         response.end(file.file_data);
         statusCode = 200;
         return;
@@ -5748,12 +5963,6 @@ async function handleRequest(request, response) {
         const admin = await getSession(request);
         if (!admin) throw httpError('login required', 401);
         if (admin.role !== 'admin') throw httpError('admin access required', 403);
-        if (request.method === 'POST') {
-          checkSameOrigin(request);
-          await handleUpdateWalletMode(request, response, admin);
-          statusCode = response.statusCode || 200;
-          return;
-        }
         await sendAdminWalletSettingsPage(admin, response, Object.fromEntries(url.searchParams.entries()));
         statusCode = 200;
         return;
@@ -5799,6 +6008,9 @@ async function handleRequest(request, response) {
         return;
       }
       if (url.pathname === '/api/developer-api-templates') {
+        const admin = await getSession(request);
+        if (!admin) throw httpError('login required', 401);
+        if (admin.role !== 'admin') throw httpError('admin access required', 403);
         const res = await db.query(
           `SELECT id, name, developer_name, service_type, description, required_parameters, config
            FROM developer_api_templates
@@ -5823,6 +6035,9 @@ async function handleRequest(request, response) {
         return;
       }
       if (url.pathname === '/api/recharge/operator-lookup' || url.pathname === '/api/operator/lookup') {
+        const admin = await getSession(request);
+        if (!admin) throw httpError('login required', 401);
+        if (admin.role !== 'admin') throw httpError('admin access required', 403);
         const mobile = String(url.searchParams.get('mobile') || url.searchParams.get('number') || '').trim();
         if (!mobile || mobile.replace(/\D/g, '').length < 10) {
           throw httpError('10-digit mobile number is required.', 400);
@@ -5943,14 +6158,10 @@ async function handleRequest(request, response) {
       const userSwitchMatch = url.pathname.match(/^\/admin\/users\/([0-9a-f-]{36})\/switch$/i) ||
                               url.pathname.match(/^\/api\/admin\/users\/([0-9a-f-]{36})\/switch$/i);
       if (userSwitchMatch) {
-        await handleSwitchToUser(request, response, userSwitchMatch[1]);
-        statusCode = response.statusCode || 302;
-        return;
+        throw httpError('Method not allowed. Use POST.', 405);
       }
       if (url.pathname === '/admin/switch-back' || url.pathname === '/admin/users/switch-back') {
-        await handleSwitchBackToAdmin(request, response);
-        statusCode = response.statusCode || 302;
-        return;
+        throw httpError('Method not allowed. Use POST.', 405);
       }
       const proofMatch = url.pathname.match(/^\/admin\/payment\/fund-request\/proof\/([0-9a-f-]{36})$/i);
       if (proofMatch) {
@@ -6016,11 +6227,59 @@ async function handleRequest(request, response) {
     }
 
     if (request.method === 'POST') {
+      if (url.pathname === '/logout' || url.pathname === '/user/logout' || url.pathname === '/admin/logout') {
+        checkSameOrigin(request);
+        const token = readSessionToken(request);
+        const adminToken = readSessionToken(request, ADMIN_SESSION_COOKIE);
+        const isAdminLogout = url.pathname === '/admin/logout';
+        for (const t of [token, adminToken]) {
+          if (!t) continue;
+          const tHash = crypto.createHash('sha256').update(t).digest();
+          invalidateSessionCache('user:' + tHash.toString('hex'));
+          invalidateSessionCache('admin:' + tHash.toString('hex'));
+          await db.query('UPDATE user_sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL', [tHash]).catch(() => {});
+          await db.query('UPDATE user_login_logs SET logout_at = now() WHERE session_token_hash = $1 AND logout_at IS NULL', [tHash]).catch(() => {});
+        }
+        statusCode = 302;
+        response.writeHead(statusCode, {
+          location: isAdminLogout ? '/admin/login' : '/',
+          'set-cookie': [
+            sessionCookie('', 0),
+            adminSessionCookie('', 0),
+          ],
+        });
+        response.end();
+        return;
+      }
+      const postUserSwitchMatch = url.pathname.match(/^\/admin\/users\/([0-9a-f-]{36})\/switch$/i) ||
+                                  url.pathname.match(/^\/api\/admin\/users\/([0-9a-f-]{36})\/switch$/i);
+      if (postUserSwitchMatch) {
+        await handleSwitchToUser(request, response, postUserSwitchMatch[1]);
+        statusCode = response.statusCode || 302;
+        return;
+      }
+      if (url.pathname === '/admin/switch-back' || url.pathname === '/admin/users/switch-back') {
+        await handleSwitchBackToAdmin(request, response);
+        statusCode = response.statusCode || 302;
+        return;
+      }
+      if (url.pathname === '/admin/settings/wallet-settings' || url.pathname === '/admin/wallet-settings') {
+        checkSameOrigin(request);
+        const admin = await getSession(request);
+        if (!admin) throw httpError('login required', 401);
+        if (admin.role !== 'admin') throw httpError('admin access required', 403);
+        await handleUpdateWalletMode(request, response, admin);
+        statusCode = response.statusCode || 200;
+        return;
+      }
       if (url.pathname === '/api/seller/fetch-response') {
         checkSameOrigin(request);
         const session = await getSession(request);
         if (!session) throw httpError('Login required.', 401);
         if (session.role !== 'user') throw httpError('User access required.', 403);
+        if (!allowRate(`seller-fetch:${session.id}`, 30, 60_000)) {
+          throw httpError('Too many API test requests. Please wait a minute.', 429);
+        }
         const input = await readJson(request);
         const targetUrl = String(input.url || '').trim();
         if (!targetUrl) throw httpError('Stock API URL is required.', 400);
@@ -6136,9 +6395,10 @@ async function handleRequest(request, response) {
           circleCodes: input.circleCodes || null,
         };
 
+        const cbToken = crypto.randomBytes(24).toString('hex');
         const saved = await db.query(
-          `INSERT INTO seller_api_settings (user_id, name, short_name, services, mode, config_ciphertext, balance_value, balance_key, last_balance_at, is_admin_approved, approval_status)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, false, 'waiting') RETURNING id`,
+          `INSERT INTO seller_api_settings (user_id, name, short_name, services, mode, config_ciphertext, balance_value, balance_key, last_balance_at, is_admin_approved, approval_status, callback_token)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, false, 'waiting', $10) RETURNING id`,
           [
             session.id,
             name,
@@ -6149,6 +6409,7 @@ async function handleRequest(request, response) {
             balanceValue,
             balanceKey,
             lastBalanceAt,
+            cbToken,
           ],
         );
 
@@ -6237,6 +6498,10 @@ async function handleRequest(request, response) {
 
           if (!name || name.length > 100) throw httpError('API Name must be between 1 and 100 characters.', 400);
           if (!targetUrl || targetUrl.length > 2_000) throw httpError('Stock API URL is required.', 400);
+          await assertSafePublicUrl(targetUrl);
+          if (input.recharge && input.recharge.url) await assertSafePublicUrl(String(input.recharge.url));
+          if (input.statusCheck && input.statusCheck.url) await assertSafePublicUrl(String(input.statusCheck.url));
+          if (input.dispute && input.dispute.url) await assertSafePublicUrl(String(input.dispute.url));
 
           let balanceValue = row.rows[0].balance_value || '';
           let lastBalanceAt = row.rows[0].last_balance_at;
@@ -6295,6 +6560,12 @@ async function handleRequest(request, response) {
               session.id,
             ],
           );
+          if (row.rows[0].name && row.rows[0].name !== name) {
+            await db.query(
+              'UPDATE seller_margin_settings SET api_name = $1, updated_at = now() WHERE user_id = $2 AND api_name = $3 AND deleted_at IS NULL',
+              [name, session.id, row.rows[0].name],
+            ).catch(() => {});
+          }
 
           sendJson(response, 200, {
             id: apiId,
@@ -6341,6 +6612,7 @@ async function handleRequest(request, response) {
           const recharge = input.recharge || input;
           const targetUrl = String(recharge.url || '').trim();
           if (!targetUrl) throw httpError('Recharge API URL is required.', 400);
+          await assertSafePublicUrl(targetUrl);
 
           const row = await db.query(
             'SELECT config_ciphertext FROM seller_api_settings WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL',
@@ -6359,8 +6631,10 @@ async function handleRequest(request, response) {
             responseType: String(recharge.responseType || 'JSON').toUpperCase(),
             parameters: Array.isArray(recharge.parameters) ? recharge.parameters : [],
             headers: Array.isArray(recharge.headers) ? recharge.headers : [],
+            body: typeof recharge.body === 'string' ? recharge.body : (config.recharge?.body || ''),
             statusKey: String(recharge.statusKey || '').trim(),
             successCodes: String(recharge.successCodes || '').trim(),
+            pendingCodes: String(recharge.pendingCodes || '').trim(),
             failedCodes: String(recharge.failedCodes || '').trim(),
             supplierIdKey: String(recharge.supplierIdKey || '').trim(),
             operatorIdKey: String(recharge.operatorIdKey || '').trim(),
@@ -6384,6 +6658,7 @@ async function handleRequest(request, response) {
           const statusCheck = input.statusCheck || input;
           const targetUrl = String(statusCheck.url || '').trim();
           if (!targetUrl) throw httpError('Status Check API URL is required.', 400);
+          await assertSafePublicUrl(targetUrl);
 
           const row = await db.query(
             'SELECT config_ciphertext FROM seller_api_settings WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL',
@@ -6402,8 +6677,10 @@ async function handleRequest(request, response) {
             responseType: String(statusCheck.responseType || 'JSON').toUpperCase(),
             parameters: Array.isArray(statusCheck.parameters) ? statusCheck.parameters : [],
             headers: Array.isArray(statusCheck.headers) ? statusCheck.headers : [],
+            body: typeof statusCheck.body === 'string' ? statusCheck.body : (config.statusCheck?.body || ''),
             statusKey: String(statusCheck.statusKey || '').trim(),
             successCodes: String(statusCheck.successCodes || '').trim(),
+            pendingCodes: String(statusCheck.pendingCodes || '').trim(),
             failedCodes: String(statusCheck.failedCodes || '').trim(),
             ourRechargeIdKey: String(statusCheck.ourRechargeIdKey || '').trim(),
             supplierIdKey: String(statusCheck.supplierIdKey || '').trim(),
@@ -6428,6 +6705,7 @@ async function handleRequest(request, response) {
           const dispute = input.dispute || input;
           const targetUrl = String(dispute.url || '').trim();
           if (!targetUrl) throw httpError('Dispute API URL is required.', 400);
+          await assertSafePublicUrl(targetUrl);
 
           const row = await db.query(
             'SELECT config_ciphertext FROM seller_api_settings WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL',
@@ -6730,15 +7008,18 @@ async function handleRequest(request, response) {
         if (admin.role !== 'admin') throw httpError('admin access required', 403);
         const body = await readJson(request);
         const id = String(body.id || '').trim();
-        if (!id) throw httpError('Invoice ID is required.', 400);
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+          throw httpError('Valid Invoice ID is required.', 400);
+        }
 
         const updated = await db.query(
           `UPDATE seller_gst_invoices
            SET status = 'approved', approved_at = now(), updated_at = now()
-           WHERE id = $1 RETURNING id, status`,
+           WHERE id = $1 AND status IN ('waiting_for_approval', 'uploaded')
+           RETURNING id, status`,
           [id]
         );
-        if (!updated.rowCount) throw httpError('Invoice record not found.', 404);
+        if (!updated.rowCount) throw httpError('Uploaded seller invoice awaiting approval not found.', 404);
         sendJson(response, 200, { success: true, message: 'Seller invoice approved successfully.' });
         statusCode = 200;
         return;
@@ -6752,7 +7033,12 @@ async function handleRequest(request, response) {
         const body = await readJson(request);
         const userId = String(body.userId || '').trim();
         const monthYear = String(body.month || body.monthYear || '').trim();
-        if (!userId) throw httpError('User ID is required.', 400);
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)) {
+          throw httpError('Valid User ID is required.', 400);
+        }
+        if (monthYear && !/^\d{4}-\d{2}$/.test(monthYear)) {
+          throw httpError('Valid month (YYYY-MM) is required.', 400);
+        }
 
         const client = await db.connect();
         try {
@@ -6780,6 +7066,47 @@ async function handleRequest(request, response) {
         return;
       }
 
+      if (url.pathname === '/api/admin/invoices/buyer-commission/release-gst' && request.method === 'POST') {
+        checkSameOrigin(request);
+        const admin = await getSession(request);
+        if (!admin) throw httpError('login required', 401);
+        if (admin.role !== 'admin') throw httpError('admin access required', 403);
+        const body = await readJson(request);
+        const userId = String(body.userId || '').trim();
+        const monthYear = String(body.month || body.monthYear || '').trim();
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)) {
+          throw httpError('Valid User ID is required.', 400);
+        }
+        if (monthYear && !/^\d{4}-\d{2}$/.test(monthYear)) {
+          throw httpError('Valid month (YYYY-MM) is required.', 400);
+        }
+
+        const client = await db.connect();
+        try {
+          await client.query('BEGIN');
+          const releasedMinor = await releaseMonthP2aGstHolds(client, {
+            userId,
+            monthYear: monthYear || null,
+            holdType: 'p2a_buyer_gst',
+            releasedBy: admin.id,
+            reason: `Buyer P2A Commission GST hold released by Admin (${monthYear || 'all'})`,
+          });
+          await client.query('COMMIT');
+          sendJson(response, 200, {
+            ok: true,
+            releasedMinor: releasedMinor.toString(),
+            message: `Released ₹${(Number(releasedMinor) / 100).toFixed(2)} Buyer GST hold from Lean Wallet.`,
+          });
+        } catch (err) {
+          await client.query('ROLLBACK').catch(() => {});
+          throw err;
+        } finally {
+          client.release();
+        }
+        statusCode = 200;
+        return;
+      }
+
       if (url.pathname === '/api/admin/invoices/buyer-commission/approve' && request.method === 'POST') {
         checkSameOrigin(request);
         const admin = await getSession(request);
@@ -6787,7 +7114,9 @@ async function handleRequest(request, response) {
         if (admin.role !== 'admin') throw httpError('admin access required', 403);
         const body = await readJson(request);
         const id = String(body.id || '').trim();
-        if (!id) throw httpError('Commission invoice ID is required.', 400);
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+          throw httpError('Valid Commission invoice ID is required.', 400);
+        }
 
         const client = await db.connect();
         try {
@@ -6795,11 +7124,11 @@ async function handleRequest(request, response) {
           const invRes = await client.query(
             `UPDATE buyer_commission_invoices
              SET status = 'approved', approved_at = now(), approved_by = $2, updated_at = now()
-             WHERE id = $1
+             WHERE id = $1 AND status IN ('waiting_for_approval', 'uploaded')
              RETURNING id, user_id, month_year`,
             [id, admin.id],
           );
-          if (!invRes.rowCount) throw httpError('Buyer commission invoice not found.', 404);
+          if (!invRes.rowCount) throw httpError('Uploaded buyer commission invoice awaiting approval not found.', 404);
           const inv = invRes.rows[0];
           const releasedMinor = await releaseMonthP2aGstHolds(client, {
             userId: inv.user_id,
@@ -6846,13 +7175,17 @@ async function handleRequest(request, response) {
         if (!admin) throw httpError('login required', 401);
         if (admin.role !== 'admin') throw httpError('admin access required', 403);
         const body = await readJson(request);
-        const ids = Array.isArray(body.ids) ? body.ids : (body.id ? [body.id] : []);
-        if (!ids.length) throw httpError('Please select at least one invoice to approve.', 400);
+        const rawIds = Array.isArray(body.ids) ? body.ids : (body.id ? [body.id] : []);
+        const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        const ids = rawIds.map((x) => String(x || '').trim()).filter(Boolean);
+        if (!ids.length || ids.some((x) => !UUID_RE.test(x))) {
+          throw httpError('Please select valid invoice IDs to approve.', 400);
+        }
 
         const updated = await db.query(
           `UPDATE buyer_gst_invoices
            SET status = 'approved', approved_at = now(), updated_at = now()
-           WHERE id = ANY($1::uuid[]) RETURNING id, status`,
+           WHERE id = ANY($1::uuid[]) AND status <> 'approved' RETURNING id, status`,
           [ids]
         );
         sendJson(response, 200, { success: true, count: updated.rowCount, message: `${updated.rowCount} buyer invoice(s) approved successfully.` });
@@ -7102,6 +7435,8 @@ async function handleRequest(request, response) {
         if (admin.role !== 'admin') throw httpError('admin access required', 403);
         const input = await readJson(request);
         await handleSaveGeneralSettings(request, response, input);
+        clearGeneralSettingsCache();
+        clearSellerRulesGeneralCache(db);
         statusCode = response.statusCode || 200;
         return;
       }
@@ -7298,46 +7633,49 @@ async function handleRequest(request, response) {
         statusCode = response.statusCode || 200;
         return;
       }
-      if (
-        (url.pathname === '/api/webhook/incoming-sms' || url.pathname === '/api/incoming-sms') &&
-        (request.method === 'POST' || request.method === 'GET')
-      ) {
+      if (url.pathname === '/api/webhook/incoming-sms' || url.pathname === '/api/incoming-sms') {
+        if (request.method !== 'POST') {
+          sendJson(response, 405, { ok: false, error: 'Method Not Allowed. Send SMS webhook via POST with Authorization/x-api-key header or JSON/form body.' });
+          statusCode = 405;
+          return;
+        }
+        const webhookIp = getClientIp(request);
+        if (!allowRate(`webhook-sms:${webhookIp}`, 120, 60_000)) {
+          sendJson(response, 429, { ok: false, error: 'Too many incoming SMS webhook requests.' });
+          statusCode = 429;
+          return;
+        }
+
         const incConfig = await getIncomingSmsConfig(db, decryptServiceConfig);
         if (!incConfig.isEnabled) {
           sendJson(response, 403, { ok: false, error: 'Incoming SMS service is disabled in Service Settings.' });
           statusCode = 403;
           return;
         }
-
-        let input = {};
-        if (request.method === 'POST') {
-          input = await readWebhookPayload(request);
-        } else {
-          input = Object.fromEntries(url.searchParams.entries());
+        if (!incConfig.secretKey) {
+          sendJson(response, 403, { ok: false, error: 'Incoming SMS webhook secretKey is not configured. Refusing unauthenticated webhook.' });
+          statusCode = 403;
+          return;
         }
 
-        for (const [k, v] of url.searchParams.entries()) {
-          if (!input[k]) input[k] = v;
-        }
+        const input = await readWebhookPayload(request);
 
-        if (incConfig.secretKey) {
-          const authHeader = String(request.headers['authorization'] || '').replace(/^Bearer\s+/i, '').trim();
-          const apiKeyHeader = String(request.headers['x-api-key'] || '').trim();
-          const providedToken = String(input.token || input.secret || input.apiKey || input.key || authHeader || apiKeyHeader).trim();
+        // Require secret in Authorization/header or POST body only (never query string to avoid server log leaks)
+        const authHeader = String(request.headers['authorization'] || '').replace(/^Bearer\s+/i, '').trim();
+        const apiKeyHeader = String(request.headers['x-api-key'] || request.headers['x-webhook-secret'] || '').trim();
+        const providedToken = String(authHeader || apiKeyHeader || input.token || input.secret || input.apiKey || input.key || '').trim();
 
-          if (providedToken !== incConfig.secretKey) {
-            sendJson(response, 401, { ok: false, error: 'Unauthorized: Invalid or missing webhook secret key.' });
-            statusCode = 401;
-            return;
-          }
+        if (!providedToken || !constantTimeEqual(providedToken, incConfig.secretKey)) {
+          sendJson(response, 401, { ok: false, error: 'Unauthorized: Invalid or missing webhook secret key.' });
+          statusCode = 401;
+          return;
         }
 
         const sender = String(input.sender || input.from || input.address || input.phone || input.sender_number || input.senderId || input.title || 'Unknown').trim();
         if (incConfig.allowedSenders && incConfig.allowedSenders.trim()) {
           const allowedList = incConfig.allowedSenders.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
           const senderLower = sender.toLowerCase();
-          const isAllowed = allowedList.some(a => senderLower.includes(a));
-          if (!isAllowed) {
+          if (!allowedList.includes(senderLower)) {
             sendJson(response, 200, { ok: true, ignored: true, reason: 'Sender not in whitelist.' });
             statusCode = 200;
             return;
@@ -7674,72 +8012,94 @@ async function handleRequest(request, response) {
         const reason = String(input.reason || 'Recharge not received on customer mobile number').trim().slice(0, 255);
 
         if (!orderId && !refId) throw httpError('Order ID or Ref ID is required to raise a dispute.', 400);
-
-        const orderRes = await db.query(
-          `SELECT id, user_id, seller_user_id, status, dispute_status, created_at
-           FROM recharge_orders
-           WHERE user_id = $1 AND (id::text = $2 OR idempotency_key = $3)
-           LIMIT 1`,
-          [session.id, orderId || '00000000-0000-0000-0000-000000000000', refId || ''],
-        );
-
-        if (!orderRes.rowCount) throw httpError('Transaction not found to dispute.', 404);
-        const order = orderRes.rows[0];
-
-        if (order.dispute_status === 'accepted' || order.status === 'refunded') {
-          throw httpError('This transaction has already been refunded.', 400);
-        }
-        if (order.dispute_status === 'pending') {
-          throw httpError('A dispute is already pending review for this transaction.', 400);
+        if (orderId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)) {
+          throw httpError('Valid Order ID format is required.', 400);
         }
 
-        // Validate Dispute General Settings (complainMaxAge & complainAcceptAfter)
         const genSettings = await getGeneralSettings();
-        if (genSettings.complainMaxAgeEnabled) {
-          const maxDays = Number(genSettings.complainMaxAgeDays || 7);
-          if (maxDays > 0) {
-            const ageDays = (Date.now() - new Date(order.created_at || Date.now()).getTime()) / (1000 * 60 * 60 * 24);
-            if (ageDays > maxDays) {
-              throw httpError(`Complaints cannot be accepted for transactions older than ${maxDays} days.`, 400);
+        const client = await db.connect();
+        let order = null;
+        const dispCodePrefix = 'DSP-';
+        let dispCode = '';
+        try {
+          await client.query('BEGIN');
+          const orderRes = await client.query(
+            `SELECT id, user_id, seller_user_id, amount_minor, status, dispute_status, created_at
+             FROM recharge_orders
+             WHERE user_id = $1 AND (id::text = $2 OR idempotency_key = $3)
+             LIMIT 1
+             FOR UPDATE`,
+            [session.id, orderId || '00000000-0000-0000-0000-000000000000', refId || ''],
+          );
+
+          if (!orderRes.rowCount) throw httpError('Transaction not found to dispute.', 404);
+          order = orderRes.rows[0];
+
+          if (order.dispute_status === 'accepted' || order.status === 'refunded') {
+            throw httpError('This transaction has already been refunded.', 400);
+          }
+          if (order.dispute_status === 'pending') {
+            throw httpError('A dispute is already pending review for this transaction.', 400);
+          }
+          if (order.status !== 'successful') {
+            throw httpError(`Dispute can only be raised for successful recharge transactions (current status: ${order.status}).`, 400);
+          }
+
+          // Validate Dispute General Settings (complainMaxAge & complainAcceptAfter)
+          if (genSettings.complainMaxAgeEnabled) {
+            const maxDays = Number(genSettings.complainMaxAgeDays || 7);
+            if (maxDays > 0) {
+              const ageDays = (Date.now() - new Date(order.created_at || Date.now()).getTime()) / (1000 * 60 * 60 * 24);
+              if (ageDays > maxDays) {
+                throw httpError(`Complaints cannot be accepted for transactions older than ${maxDays} days.`, 400);
+              }
             }
           }
-        }
 
-        if (genSettings.complainAcceptAfterEnabled && genSettings.complainAcceptMode === 'delay') {
-          let delaySec = Number(genSettings.complainAcceptValue || 0);
-          if (genSettings.complainAcceptUnit === 'minutes') delaySec *= 60;
-          const ageSec = (Date.now() - new Date(order.created_at || Date.now()).getTime()) / 1000;
-          if (ageSec < delaySec) {
-            const remSec = Math.ceil(delaySec - ageSec);
-            const remText = genSettings.complainAcceptUnit === 'minutes' ? `${Math.ceil(remSec / 60)} minute(s)` : `${remSec} second(s)`;
-            throw httpError(`Complain can only be submitted after ${genSettings.complainAcceptValue} ${genSettings.complainAcceptUnit || 'seconds'} of recharge. Please wait ${remText}.`, 400);
+          if (genSettings.complainAcceptAfterEnabled && genSettings.complainAcceptMode === 'delay') {
+            let delaySec = Number(genSettings.complainAcceptValue || 0);
+            if (genSettings.complainAcceptUnit === 'minutes') delaySec *= 60;
+            const ageSec = (Date.now() - new Date(order.created_at || Date.now()).getTime()) / 1000;
+            if (ageSec < delaySec) {
+              const remSec = Math.ceil(delaySec - ageSec);
+              const remText = genSettings.complainAcceptUnit === 'minutes' ? `${Math.ceil(remSec / 60)} minute(s)` : `${remSec} second(s)`;
+              throw httpError(`Complain can only be submitted after ${genSettings.complainAcceptValue} ${genSettings.complainAcceptUnit || 'seconds'} of recharge. Please wait ${remText}.`, 400);
+            }
           }
-        }
 
-        const dispCode = 'DSP-' + order.id.slice(0, 8).toUpperCase();
-        await db.query(
-          `UPDATE recharge_orders
-           SET dispute_status = 'pending', dispute_reason = $1, dispute_created_at = now(),
-               dispute_resolution_note = NULL, dispute_resolved_at = NULL, dispute_resolved_by = NULL,
-               updated_at = now()
-           WHERE id = $2`,
-          [reason, order.id],
-        );
+          dispCode = dispCodePrefix + order.id.slice(0, 8).toUpperCase();
+          await client.query(
+            `UPDATE recharge_orders
+             SET dispute_status = 'pending', dispute_reason = $1, dispute_created_at = now(),
+                 dispute_resolution_note = NULL, dispute_resolved_at = NULL, dispute_resolved_by = NULL,
+                 updated_at = now()
+             WHERE id = $2`,
+            [reason, order.id],
+          );
 
-        try {
-          await db.query(
+          await client.query(
             `INSERT INTO recharge_disputes (order_id, buyer_id, seller_id, dispute_code, reason, status, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, 'pending', now(), now())`,
             [order.id, session.id, order.seller_user_id || null, dispCode, reason],
           );
-        } catch {}
 
-        if (order.seller_user_id) {
-          await holdDisputeLien(db, {
-            orderId: order.id,
-            sellerId: order.seller_user_id,
-            rechargeAmountMinor: order.amount_minor,
-          }).catch(() => {});
+          if (order.seller_user_id) {
+            await holdDisputeLien(client, {
+              orderId: order.id,
+              sellerId: order.seller_user_id,
+              rechargeAmountMinor: order.amount_minor,
+            });
+          }
+
+          await client.query('COMMIT');
+        } catch (err) {
+          await client.query('ROLLBACK').catch(() => {});
+          throw err;
+        } finally {
+          client.release();
+        }
+
+        if (order && order.seller_user_id) {
 
           // Dispatch pending_complaint_seller notification (WhatsApp & Email)
           try {
@@ -7789,11 +8149,16 @@ async function handleRequest(request, response) {
         const input = await readJson(request);
         const orderId = String(input.orderId || input.order_id || '').trim();
         const note = String(input.note || 'Accepted and refunded by seller').trim();
-        if (!orderId) throw httpError('Order ID is required.', 400);
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)) {
+          throw httpError('Valid Order ID is required.', 400);
+        }
 
         const client = await db.connect();
         try {
           await client.query('BEGIN');
+          const walletMode = await getWalletMode(client);
+          const isSeparate = (walletMode === 'separate');
+
           const orderRes = await client.query(
             'SELECT id, user_id, seller_user_id, seller_api_id, amount_minor, cost_minor, margin_minor, seller_margin_minor, mobile_number, status, dispute_status FROM recharge_orders WHERE id = $1 AND seller_user_id = $2 FOR UPDATE',
             [orderId, session.id],
@@ -7804,6 +8169,9 @@ async function handleRequest(request, response) {
           if (order.dispute_status === 'accepted' || order.status === 'refunded') {
             throw httpError('This dispute has already been accepted and refunded.', 400);
           }
+          if (order.status !== 'successful') {
+            throw httpError(`Dispute cannot be accepted because order status is ${order.status}.`, 400);
+          }
 
           const buyerId = order.user_id;
           const sellerId = order.seller_user_id;
@@ -7811,20 +8179,35 @@ async function handleRequest(request, response) {
           const buyerMarginMinor = BigInt(order.margin_minor || '0');
           const sellerMarginMinor = BigInt(order.seller_margin_minor || '0');
           const mobileStr = order.mobile_number || '';
+          const netBuyerRefund = amountMinor - buyerMarginMinor;
+          const netSellerDebit = amountMinor - sellerMarginMinor;
 
-          // 1. Lock and update Buyer Wallet: Credit recharge amount, Debit buyer commission
-          const buyerWalletRes = await client.query(
-            "SELECT id, balance_minor FROM wallets WHERE user_id = $1 AND currency = 'INR' FOR UPDATE",
-            [buyerId],
-          );
-          if (!buyerWalletRes.rowCount) throw httpError('Buyer wallet not found.', 404);
-          const buyerWallet = buyerWalletRes.rows[0];
+          // Lock buyer & seller wallets in consistent order to prevent deadlocks
+          const lockIds = [buyerId, sellerId].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).sort();
+          const walletMap = new Map();
+          for (const uid of lockIds) {
+            const wRes = await client.query(
+              "SELECT id, user_id, balance_minor, buyer_balance_minor, seller_balance_minor FROM wallets WHERE user_id = $1 AND currency = 'INR' FOR UPDATE",
+              [uid],
+            );
+            if (wRes.rowCount > 0) walletMap.set(uid, wRes.rows[0]);
+          }
 
-          // Credit full recharge amount to buyer
-          await client.query(
-            "UPDATE wallets SET balance_minor = balance_minor + $1, updated_at = now() WHERE id = $2",
-            [amountMinor, buyerWallet.id],
-          );
+          // 1. Update Buyer Wallet: Credit recharge amount, Debit buyer commission
+          const buyerWallet = walletMap.get(buyerId);
+          if (!buyerWallet) throw httpError('Buyer wallet not found.', 404);
+
+          if (isSeparate) {
+            await client.query(
+              "UPDATE wallets SET buyer_balance_minor = buyer_balance_minor + $1, balance_minor = balance_minor + $1, updated_at = now() WHERE id = $2",
+              [netBuyerRefund, buyerWallet.id],
+            );
+          } else {
+            await client.query(
+              "UPDATE wallets SET balance_minor = balance_minor + $1, buyer_balance_minor = GREATEST(0, buyer_balance_minor + $1), updated_at = now() WHERE id = $2",
+              [netBuyerRefund, buyerWallet.id],
+            );
+          }
           await client.query(
             `INSERT INTO wallet_entries (
                wallet_id, user_id, amount_minor, entry_type, reference_type, reference_id, idempotency_key, description
@@ -7833,13 +8216,7 @@ async function handleRequest(request, response) {
              ) ON CONFLICT (wallet_id, idempotency_key) DO NOTHING`,
             [buyerWallet.id, buyerId, amountMinor, order.id, `disp_ref_amt_${order.id}`, `Recharge Refund (${mobileStr})`],
           );
-
-          // Debit buyer's commission previously given on this recharge
           if (buyerMarginMinor > 0n) {
-            await client.query(
-              "UPDATE wallets SET balance_minor = balance_minor - $1, updated_at = now() WHERE id = $2",
-              [buyerMarginMinor, buyerWallet.id],
-            );
             await client.query(
               `INSERT INTO wallet_entries (
                  wallet_id, user_id, amount_minor, entry_type, reference_type, reference_id, idempotency_key, description
@@ -7850,20 +8227,23 @@ async function handleRequest(request, response) {
             );
           }
 
-          // 2. Lock and update Seller Wallet: Debit recharge amount, Credit seller commission
+          // 2. Update Seller Wallet: Debit recharge amount, Credit seller commission
           if (sellerId) {
-            const sellerWalletRes = await client.query(
-              "SELECT id, balance_minor FROM wallets WHERE user_id = $1 AND currency = 'INR' FOR UPDATE",
-              [sellerId],
-            );
-            if (sellerWalletRes.rowCount > 0) {
-              const sellerWallet = sellerWalletRes.rows[0];
-
-              // Debit full recharge amount from seller
-              await client.query(
-                "UPDATE wallets SET balance_minor = balance_minor - $1, updated_at = now() WHERE id = $2",
-                [amountMinor, sellerWallet.id],
-              );
+            const sellerWallet = walletMap.get(sellerId);
+            if (sellerWallet) {
+              if (isSeparate) {
+                const newSellerBal = BigInt(sellerWallet.seller_balance_minor || 0) - netSellerDebit;
+                const newTotalBal = BigInt(sellerWallet.buyer_balance_minor || 0) + (buyerId === sellerId ? netBuyerRefund : 0n) + newSellerBal;
+                await client.query(
+                  "UPDATE wallets SET seller_balance_minor = $1, balance_minor = $2, updated_at = now() WHERE id = $3",
+                  [newSellerBal, newTotalBal, sellerWallet.id],
+                );
+              } else {
+                await client.query(
+                  "UPDATE wallets SET balance_minor = balance_minor - $1, seller_balance_minor = GREATEST(0, seller_balance_minor - $1), updated_at = now() WHERE id = $2",
+                  [netSellerDebit, sellerWallet.id],
+                );
+              }
               await client.query(
                 `INSERT INTO wallet_entries (
                    wallet_id, user_id, amount_minor, entry_type, reference_type, reference_id, idempotency_key, description
@@ -7872,13 +8252,7 @@ async function handleRequest(request, response) {
                  ) ON CONFLICT (wallet_id, idempotency_key) DO NOTHING`,
                 [sellerWallet.id, sellerId, amountMinor, order.id, `disp_seller_deb_${order.id}`, `Recharge Dispute Refund Debit (${mobileStr})`],
               );
-
-              // Credit seller's commission/margin back to seller
               if (sellerMarginMinor > 0n) {
-                await client.query(
-                  "UPDATE wallets SET balance_minor = balance_minor + $1, updated_at = now() WHERE id = $2",
-                  [sellerMarginMinor, sellerWallet.id],
-                );
                 await client.query(
                   `INSERT INTO wallet_entries (
                      wallet_id, user_id, amount_minor, entry_type, reference_type, reference_id, idempotency_key, description
@@ -7904,7 +8278,7 @@ async function handleRequest(request, response) {
              SET status = 'accepted', resolution_note = $1, resolved_by = $2, resolved_at = now(), updated_at = now()
              WHERE order_id = $3`,
             [note, session.id, order.id],
-          ).catch(() => {});
+          );
 
           if (sellerId) {
             await applyDisputeRefundPenalty(client, {
@@ -7912,13 +8286,13 @@ async function handleRequest(request, response) {
               sellerId: sellerId,
               rechargeAmountMinor: amountMinor,
               reason: note,
-            }).catch(() => {});
+            });
           }
           await releaseOrderP2aBuyerGstHold(client, {
             orderId: order.id,
             releasedBy: session.id,
             reason: note || 'Order refunded / reversed',
-          }).catch(() => {});
+          });
 
           await client.query('COMMIT');
           if (order.seller_api_id) {
@@ -7943,7 +8317,9 @@ async function handleRequest(request, response) {
         const input = await readJson(request);
         const orderId = String(input.orderId || input.order_id || '').trim();
         const reason = String(input.reason || input.note || 'Rejected by seller').trim();
-        if (!orderId) throw httpError('Order ID is required.', 400);
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)) {
+          throw httpError('Valid Order ID is required.', 400);
+        }
 
         const orderRes = await db.query(
           'SELECT id, dispute_status FROM recharge_orders WHERE id = $1 AND seller_user_id = $2',
@@ -7987,13 +8363,18 @@ async function handleRequest(request, response) {
         const input = await readJson(request);
         const orderId = String(input.orderId || input.order_id || '').trim();
         const note = String(input.note || 'Accepted and refunded by Administrator').trim();
-        if (!orderId) throw httpError('Order ID is required.', 400);
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)) {
+          throw httpError('Valid Order ID is required.', 400);
+        }
 
         const client = await db.connect();
         try {
           await client.query('BEGIN');
+          const walletMode = await getWalletMode(client);
+          const isSeparate = (walletMode === 'separate');
+
           const orderRes = await client.query(
-            'SELECT id, user_id, seller_user_id, seller_api_id, amount_minor, cost_minor, margin_minor, status, dispute_status FROM recharge_orders WHERE id = $1 FOR UPDATE',
+            'SELECT id, user_id, seller_user_id, seller_api_id, amount_minor, cost_minor, margin_minor, seller_margin_minor, mobile_number, status, dispute_status FROM recharge_orders WHERE id = $1 FOR UPDATE',
             [orderId],
           );
           if (!orderRes.rowCount) throw httpError('Transaction not found.', 404);
@@ -8002,32 +8383,102 @@ async function handleRequest(request, response) {
           if (order.dispute_status === 'accepted' || order.status === 'refunded') {
             throw httpError('This transaction has already been refunded.', 400);
           }
+          if (order.status !== 'successful') {
+            throw httpError(`Dispute cannot be accepted because order status is ${order.status}.`, 400);
+          }
 
           const buyerId = order.user_id;
-          const refundAmountMinor = BigInt(order.cost_minor || order.amount_minor || '0');
+          const sellerId = order.seller_user_id;
+          const amountMinor = BigInt(order.amount_minor || '0');
+          const buyerMarginMinor = BigInt(order.margin_minor || '0');
+          const sellerMarginMinor = BigInt(order.seller_margin_minor || '0');
+          const mobileStr = order.mobile_number || '';
+          const netBuyerRefund = amountMinor - buyerMarginMinor;
+          const netSellerDebit = amountMinor - sellerMarginMinor;
 
-          const buyerWalletRes = await client.query(
-            "SELECT id, balance_minor FROM wallets WHERE user_id = $1 AND currency = 'INR' FOR UPDATE",
-            [buyerId],
-          );
-          if (!buyerWalletRes.rowCount) throw httpError('Buyer wallet not found.', 404);
-          const buyerWallet = buyerWalletRes.rows[0];
-          const newBal = BigInt(buyerWallet.balance_minor || 0) + refundAmountMinor;
+          // Lock buyer & seller wallets in consistent order to prevent deadlocks
+          const lockIds = [buyerId, sellerId].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).sort();
+          const walletMap = new Map();
+          for (const uid of lockIds) {
+            const wRes = await client.query(
+              "SELECT id, user_id, balance_minor, buyer_balance_minor, seller_balance_minor FROM wallets WHERE user_id = $1 AND currency = 'INR' FOR UPDATE",
+              [uid],
+            );
+            if (wRes.rowCount > 0) walletMap.set(uid, wRes.rows[0]);
+          }
 
-          await client.query(
-            "UPDATE wallets SET balance_minor = $1, updated_at = now() WHERE user_id = $2 AND currency = 'INR'",
-            [newBal, buyerId],
-          );
+          const buyerWallet = walletMap.get(buyerId);
+          if (!buyerWallet) throw httpError('Buyer wallet not found.', 404);
+
+          if (isSeparate) {
+            await client.query(
+              "UPDATE wallets SET buyer_balance_minor = buyer_balance_minor + $1, balance_minor = balance_minor + $1, updated_at = now() WHERE id = $2",
+              [netBuyerRefund, buyerWallet.id],
+            );
+          } else {
+            await client.query(
+              "UPDATE wallets SET balance_minor = balance_minor + $1, buyer_balance_minor = GREATEST(0, buyer_balance_minor + $1), updated_at = now() WHERE id = $2",
+              [netBuyerRefund, buyerWallet.id],
+            );
+          }
 
           const refundKey = `admin_disp_ref_${order.id}`;
           await client.query(
             `INSERT INTO wallet_entries (
-               wallet_id, user_id, amount_minor, entry_type, reference_type, reference_id, idempotency_key
+               wallet_id, user_id, amount_minor, entry_type, reference_type, reference_id, idempotency_key, description
              ) VALUES (
-               $1, $2, $3, 'refund', 'recharge_dispute_refund', $4, $5
+               $1, $2, $3, 'refund', 'recharge_dispute_refund', $4, $5, $6
              ) ON CONFLICT (wallet_id, idempotency_key) DO NOTHING`,
-            [buyerWallet.id, buyerId, refundAmountMinor, order.id, refundKey],
+            [buyerWallet.id, buyerId, amountMinor, order.id, refundKey, `Admin Dispute Refund (${mobileStr})`],
           );
+          if (buyerMarginMinor > 0n) {
+            await client.query(
+              `INSERT INTO wallet_entries (
+                 wallet_id, user_id, amount_minor, entry_type, reference_type, reference_id, idempotency_key, description
+               ) VALUES (
+                 $1, $2, $3, 'debit', 'commission_reversal', $4, $5, $6
+               ) ON CONFLICT (wallet_id, idempotency_key) DO NOTHING`,
+              [buyerWallet.id, buyerId, buyerMarginMinor, order.id, `admin_disp_comm_rev_${order.id}`, `Admin Dispute Commission Reversal (${mobileStr})`],
+            );
+          }
+
+          // Debit Seller Wallet on Admin Dispute Accept (same as Seller Accept / Mark Failed)
+          if (sellerId) {
+            const sellerWallet = walletMap.get(sellerId);
+            if (sellerWallet) {
+              if (isSeparate) {
+                const newSellerBal = BigInt(sellerWallet.seller_balance_minor || 0) - netSellerDebit;
+                const newTotalBal = BigInt(sellerWallet.buyer_balance_minor || 0) + (buyerId === sellerId ? netBuyerRefund : 0n) + newSellerBal;
+                await client.query(
+                  "UPDATE wallets SET seller_balance_minor = $1, balance_minor = $2, updated_at = now() WHERE id = $3",
+                  [newSellerBal, newTotalBal, sellerWallet.id],
+                );
+              } else {
+                await client.query(
+                  "UPDATE wallets SET balance_minor = balance_minor - $1, seller_balance_minor = GREATEST(0, seller_balance_minor - $1), updated_at = now() WHERE id = $2",
+                  [netSellerDebit, sellerWallet.id],
+                );
+              }
+              await client.query(
+                `INSERT INTO wallet_entries (
+                   wallet_id, user_id, amount_minor, entry_type, reference_type, reference_id, idempotency_key, description
+                 ) VALUES (
+                   $1, $2, $3, 'debit', 'seller_refund_debit', $4, $5, $6
+                 ) ON CONFLICT (wallet_id, idempotency_key) DO NOTHING`,
+                [sellerWallet.id, sellerId, amountMinor, order.id, `admin_disp_seller_deb_${order.id}`, `Admin Dispute Seller Debit (${mobileStr})`],
+              );
+              if (sellerMarginMinor > 0n) {
+                await client.query(
+                  `INSERT INTO wallet_entries (
+                     wallet_id, user_id, amount_minor, entry_type, reference_type, reference_id, idempotency_key, description
+                   ) VALUES (
+                     $1, $2, $3, 'credit', 'seller_commission_return', $4, $5, $6
+                   ) ON CONFLICT (wallet_id, idempotency_key) DO NOTHING`,
+                  [sellerWallet.id, sellerId, sellerMarginMinor, order.id, `admin_disp_seller_comm_${order.id}`, `Admin Dispute Seller Margin Return (${mobileStr})`],
+                );
+              }
+            }
+          }
 
           await client.query(
             `UPDATE recharge_orders
@@ -8042,21 +8493,21 @@ async function handleRequest(request, response) {
              SET status = 'accepted', resolution_note = $1, resolved_by = $2, resolved_at = now(), updated_at = now()
              WHERE order_id = $3`,
             [note, admin.id, order.id],
-          ).catch(() => {});
+          );
 
           if (order.seller_user_id) {
             await applyDisputeRefundPenalty(client, {
               orderId: order.id,
               sellerId: order.seller_user_id,
-              rechargeAmountMinor: refundAmountMinor,
+              rechargeAmountMinor: amountMinor,
               reason: note,
-            }).catch(() => {});
+            });
           }
           await releaseOrderP2aBuyerGstHold(client, {
             orderId: order.id,
             releasedBy: admin.id,
             reason: note || 'Order refunded / reversed',
-          }).catch(() => {});
+          });
 
           await client.query('COMMIT');
           if (order.seller_api_id) {
@@ -8081,7 +8532,9 @@ async function handleRequest(request, response) {
         const input = await readJson(request);
         const orderId = String(input.orderId || input.order_id || '').trim();
         const note = String(input.note || 'Rejected by Administrator').trim();
-        if (!orderId) throw httpError('Order ID is required.', 400);
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)) {
+          throw httpError('Valid Order ID is required.', 400);
+        }
 
         const orderRes = await db.query(
           'SELECT id, dispute_status FROM recharge_orders WHERE id = $1',
@@ -8242,13 +8695,12 @@ async function handleRequest(request, response) {
 
         const input = await readJson(request);
         const bankAccountId = String(input.bankAccountId || '').trim();
-        const amount = Number(input.amount);
+        const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        if (!UUID_RE.test(bankAccountId)) throw httpError('Valid Bank account ID is required.', 400);
 
-        if (!bankAccountId) throw httpError('Bank account is required.', 400);
-        if (!Number.isFinite(amount) || amount <= 0) throw httpError('Invalid payout amount.', 400);
-
-        const amountMinor = BigInt(Math.round(amount * 100));
-        if (amountMinor <= 0n) throw httpError('Invalid payout amount.', 400);
+        const amountMinor = parseStrictRupeesToMinor(input.amount, 1000000000n);
+        if (!amountMinor) throw httpError('Invalid payout amount (max 2 decimals).', 400);
+        const amount = Number(amountMinor) / 100;
 
         const genSettings = await getGeneralSettings();
 
@@ -8287,27 +8739,10 @@ async function handleRequest(request, response) {
           }
         }
 
-        // 3. Enforce Cooldown Gap Between 2 Payout Requests
-        if (genSettings.payoutCooldownEnabled) {
-          const cooldownMins = Math.max(1, parseInt(genSettings.payoutCooldownMinutes, 10) || 30);
-          const lastPayoutRes = await db.query(
-            `SELECT created_at FROM payout_requests WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1`,
-            [user.id],
-          );
-          if (lastPayoutRes.rowCount > 0) {
-            const lastCreated = new Date(lastPayoutRes.rows[0].created_at).getTime();
-            const elapsedMins = (Date.now() - lastCreated) / (1000 * 60);
-            if (elapsedMins < cooldownMins) {
-              const remainingMins = Math.ceil(cooldownMins - elapsedMins);
-              throw httpError(`Please wait ${remainingMins} minute(s) before submitting another payout request. (Allowed gap: ${cooldownMins} minutes between requests).`, 400);
-            }
-          }
-        }
-
-        // 4. Calculate Payout Transfer Mode and Charges
-        let mode = String(input.mode || 'IMPS').trim().toUpperCase();
+        // 3. Validate Payout Transfer Mode and Charges
+        const mode = String(input.mode || 'IMPS').trim().toUpperCase();
         if (!['IMPS', 'NEFT', 'RTGS'].includes(mode)) {
-          mode = 'IMPS';
+          throw httpError('Invalid payout transfer mode. Must be IMPS, NEFT, or RTGS.', 400);
         }
         let chargeRupees = 0;
         if (genSettings.payoutChargesEnabled) {
@@ -8353,12 +8788,29 @@ async function handleRequest(request, response) {
           if (!walletRes.rowCount) throw httpError('Wallet not found.', 404);
           const wallet = walletRes.rows[0];
 
+          // Enforce Cooldown atomically inside locked wallet transaction
+          if (genSettings.payoutCooldownEnabled) {
+            const cooldownMins = Math.max(1, parseInt(genSettings.payoutCooldownMinutes, 10) || 30);
+            const lastPayoutRes = await client.query(
+              `SELECT created_at FROM payout_requests WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1`,
+              [user.id],
+            );
+            if (lastPayoutRes.rowCount > 0) {
+              const lastCreated = new Date(lastPayoutRes.rows[0].created_at).getTime();
+              const elapsedMins = (Date.now() - lastCreated) / (1000 * 60);
+              if (elapsedMins < cooldownMins) {
+                const remainingMins = Math.ceil(cooldownMins - elapsedMins);
+                throw httpError(`Please wait ${remainingMins} minute(s) before submitting another payout request. (Allowed gap: ${cooldownMins} minutes between requests).`, 400);
+              }
+            }
+          }
+
           const balanceInfo = await getSellerAvailableBalances(client, user.id);
           const currentBalance = isSeparate
             ? BigInt(wallet.seller_balance_minor || 0)
             : BigInt(wallet.balance_minor || 0);
 
-          if (totalDebitMinor > balanceInfo.availableForRedeemMinor) {
+          if (totalDebitMinor > balanceInfo.availableForRedeemMinor || totalDebitMinor > currentBalance) {
             let errorMsg = `Insufficient redeemable balance. Payout amount ₹${(Number(amountMinor) / 100).toFixed(2)}`;
             if (chargeMinor > 0n) {
               errorMsg += ` + ${mode} charge ₹${chargeRupees.toFixed(2)} (Total debit ₹${(Number(totalDebitMinor) / 100).toFixed(2)})`;
@@ -8419,7 +8871,7 @@ async function handleRequest(request, response) {
           );
 
           // P2A Seller Redeem: calculate 18% reverse GST & 2% TDS and hold GST amount in Lean Wallet immediately
-          const uMetaRes = await client.query('SELECT gst_type, state FROM users WHERE id = $1', [user.id]).catch(() => ({ rows: [] }));
+          const uMetaRes = await client.query('SELECT gst_type, state FROM users WHERE id = $1', [user.id]);
           const uMeta = uMetaRes.rows[0] || {};
           if (uMeta.gst_type === 'P2A') {
             const p2aSettings = await getP2aMarginSettings(client, decryptServiceConfig);
@@ -8438,9 +8890,7 @@ async function handleRequest(request, response) {
           // Send redeem_wallet_request_user & redeem_wallet_request_admin notifications
           try {
             const payoutAmount = (Number(amountMinor) / 100).toFixed(2);
-            const requestHost = request.headers['x-forwarded-host'] || request.headers.host || 'exchange.easyrechargesolution.com';
-            const requestProto = request.headers['x-forwarded-proto'] || (IS_PRODUCTION ? 'https' : 'http');
-            const adminUrl = `${requestProto}://${requestHost}/admin/payment/payout-request`;
+            const adminUrl = `${getSafePublicBaseUrl(request)}/admin/payment/payout-request`;
 
             let uMobile = '';
             if (user.phone_ciphertext && typeof decryptMobile === 'function') {
@@ -8517,7 +8967,7 @@ async function handleRequest(request, response) {
         const action = String(input.action || '').trim().toLowerCase();
         const note = String(input.note || '').trim();
 
-        if (!bankId) throw httpError('Bank ID is required.', 400);
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(bankId)) throw httpError('Valid Bank ID is required.', 400);
         if (!['approve', 'reject'].includes(action)) throw httpError('Invalid action.', 400);
 
         if (action === 'approve') {
@@ -8591,7 +9041,7 @@ async function handleRequest(request, response) {
         const utr = String(input.utr || '').trim();
         const remark = String(input.remark || '').trim();
 
-        if (!payoutId) throw httpError('Payout ID is required.', 400);
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payoutId)) throw httpError('Valid Payout ID is required.', 400);
         if (!['success', 'reject'].includes(action)) throw httpError('Invalid action.', 400);
         if (action === 'success' && !utr) throw httpError('UTR / Reference number is required for success.', 400);
 
@@ -8670,7 +9120,7 @@ async function handleRequest(request, response) {
               payoutId,
               releasedBy: admin.id,
               reason: 'Payout rejected and refunded',
-            }).catch(() => {});
+            });
           }
 
           await client.query('COMMIT');
@@ -8728,8 +9178,7 @@ async function handleRequest(request, response) {
         const input = await readJson(request);
         const username = String(input.username || '').trim();
         const actionType = String(input.actionType || 'credit').trim().toLowerCase();
-        const amount = Number(input.amount || 0);
-        const remark = String(input.remark || '').trim();
+        const remark = String(input.remark || '').trim().slice(0, 300);
 
         if (!username) throw httpError('Username or User ID is required.', 400);
         if (!['credit', 'debit'].includes(actionType)) throw httpError('Action type must be credit or debit.', 400);
@@ -8741,11 +9190,16 @@ async function handleRequest(request, response) {
         if (actionType === 'debit' && emergencyLock && emergencyLock.walletDebitOff) {
           throw httpError(emergencyLock.reason || 'Wallet Debit is temporarily OFF under Emergency Lock.', 503);
         }
-        if (!Number.isFinite(amount) || amount <= 0 || amount > 10000000) throw httpError('A valid positive amount is required (up to 1,00,00,000).', 400);
-        const amountMinor = BigInt(Math.round(amount * 100));
+        const amountMinor = parseStrictRupeesToMinor(input.amount, 1000000000n);
+        if (!amountMinor) throw httpError('A valid positive amount with up to 2 decimals is required (up to 1,00,00,000).', 400);
+
+        const targetWallet = String(input.walletTarget || input.wallet_target || 'buyer').trim().toLowerCase();
+        if (!['buyer', 'seller'].includes(targetWallet)) {
+          throw httpError('Wallet target must be buyer or seller.', 400);
+        }
 
         const userRes = await db.query(
-          "SELECT id, username, name FROM users WHERE (username = $1 OR id::text = $1) AND deleted_at IS NULL",
+          "SELECT id, username, name FROM users WHERE (username = $1 OR id::text = $1) AND role = 'user' AND deleted_at IS NULL",
           [username]
         );
         if (!userRes.rowCount) throw httpError('User not found with this username.', 404);
@@ -8764,7 +9218,6 @@ async function handleRequest(request, response) {
           );
           const wallet = walletRes.rows[0];
           const walletMode = await getWalletMode(client);
-          const targetWallet = String(input.walletTarget || input.wallet_target || 'buyer').toLowerCase();
           const isSeparate = (walletMode === 'separate');
 
           let prevBal = 0n;
@@ -8804,7 +9257,7 @@ async function handleRequest(request, response) {
             );
           }
 
-          const refKey = `manual_${actionType}_${Date.now()}`;
+          const refKey = `manual_${actionType}_${crypto.randomUUID()}`;
           await client.query(
             `INSERT INTO wallet_entries (wallet_id, user_id, amount_minor, entry_type, reference_type, reference_id, idempotency_key, description)
              VALUES ($1, $2, $3, $4, 'manual_admin_update', $5, $6, $7)`,
@@ -8864,7 +9317,10 @@ async function handleRequest(request, response) {
         const challengeKey = `user_ip:${session.id}`;
         const purpose = action === 'delete' ? 'ip_delete' : 'ip_add';
 
-        await db.query(
+        if (!allowRate(`user-ip-otp:${session.id}`, 8, 15 * 60_000)) {
+          throw httpError('Too many IP OTP requests; please try again later.', 429);
+        }
+        const savedIpOtp = await db.query(
           `INSERT INTO otp_challenges (phone_lookup_hash, otp_hash, purpose, expires_at, attempts, sent_at, consumed_at)
            VALUES ($1, $2, $3, now() + interval '5 minutes', 0, now(), NULL)
            ON CONFLICT (phone_lookup_hash) DO UPDATE SET
@@ -8873,9 +9329,14 @@ async function handleRequest(request, response) {
              expires_at = EXCLUDED.expires_at,
              attempts = 0,
              sent_at = now(),
-             consumed_at = NULL`,
+             consumed_at = NULL
+           WHERE otp_challenges.sent_at < now() - interval '30 seconds'
+           RETURNING phone_lookup_hash`,
           [challengeKey, otpDigest(challengeKey, otp, purpose), purpose],
         );
+        if (!savedIpOtp.rowCount) {
+          throw httpError('Please wait 30 seconds before requesting another OTP.', 429);
+        }
 
         const actionText = action === 'delete' ? 'deleting whitelisted IP' : `whitelisting IP ${ip || ''}`.trim();
         const waMsg = `Exchange Security: Your OTP for ${actionText} is ${otp}. Valid for 5 minutes. Do not share with anyone.`;
@@ -9024,7 +9485,10 @@ async function handleRequest(request, response) {
         const challengeKey = `user_cb:${session.id}`;
         const purpose = action === 'delete' ? 'callback_delete' : 'callback_save';
 
-        await db.query(
+        if (!allowRate(`user-cb-otp:${session.id}`, 8, 15 * 60_000)) {
+          throw httpError('Too many Callback OTP requests; please try again later.', 429);
+        }
+        const savedCbOtp = await db.query(
           `INSERT INTO otp_challenges (phone_lookup_hash, otp_hash, purpose, expires_at, attempts, sent_at, consumed_at)
            VALUES ($1, $2, $3, now() + interval '5 minutes', 0, now(), NULL)
            ON CONFLICT (phone_lookup_hash) DO UPDATE SET
@@ -9033,9 +9497,14 @@ async function handleRequest(request, response) {
              expires_at = EXCLUDED.expires_at,
              attempts = 0,
              sent_at = now(),
-             consumed_at = NULL`,
+             consumed_at = NULL
+           WHERE otp_challenges.sent_at < now() - interval '30 seconds'
+           RETURNING phone_lookup_hash`,
           [challengeKey, otpDigest(challengeKey, otp, purpose), purpose],
         );
+        if (!savedCbOtp.rowCount) {
+          throw httpError('Please wait 30 seconds before requesting another OTP.', 429);
+        }
 
         const actionText = action === 'delete' ? 'removing callback URL' : 'updating recharge callback URL';
         const waMsg = `Exchange Security: Your OTP for ${actionText} is ${otp}. Valid for 5 minutes. Do not share with anyone.`;
@@ -9168,31 +9637,43 @@ async function handleRequest(request, response) {
 
         const input = await readJson(request, 10_000_000);
         const month = String(input.month || '').trim();
-        const fileName = String(input.fileName || 'invoice.pdf').trim();
-        const fileMime = String(input.fileMime || 'application/pdf').trim();
+        const rawFileName = String(input.fileName || 'invoice.pdf').trim();
         const fileDataBase64 = String(input.fileData || '').trim();
 
-        if (!month || !/^\d{4}-\d{2}$/.test(month)) {
+        if (!month || !/^(?:20\d{2})-(0[1-9]|1[0-2])$/.test(month)) {
           throw httpError('Valid month (YYYY-MM) is required.', 400);
         }
-        if (!fileDataBase64) {
-          throw httpError('Invoice file data is required.', 400);
-        }
 
-        const fileBuffer = Buffer.from(fileDataBase64, 'base64');
-        if (fileBuffer.length > 5 * 1024 * 1024) {
-          throw httpError('File exceeds 5MB size limit.', 400);
+        let validatedFile;
+        try {
+          validatedFile = decodeAndValidateUpload({
+            base64Input: fileDataBase64,
+            fileName: rawFileName,
+            maxBytes: 5 * 1024 * 1024,
+            allowPdf: true,
+            allowImages: true,
+          });
+        } catch (uploadErr) {
+          throw httpError(uploadErr.message || 'Invalid invoice file.', 400);
+        }
+        const { buffer: fileBuffer, mime: fileMime, safeFileName: fileName } = validatedFile;
+
+        const existingInv = await db.query(
+          'SELECT status FROM seller_gst_invoices WHERE user_id = $1 AND month_year = $2',
+          [session.id, month],
+        );
+        if (existingInv.rowCount && ['approved', 'verified'].includes(String(existingInv.rows[0].status || '').toLowerCase())) {
+          throw httpError('This month invoice is already approved by Admin and cannot be overwritten.', 400);
         }
 
         const [yearStr, monthStr] = month.split('-');
-        const y = parseInt(yearStr, 10);
-        const m = parseInt(monthStr, 10) - 1;
-        const start = new Date(Date.UTC(y, m, 1)).toISOString();
-        const end = new Date(Date.UTC(y, m + 1, 1)).toISOString();
+        const { start, end } = getMonthRange(yearStr, monthStr);
 
         const isP2aSeller = session.gst_type === 'P2A';
         const p2aSettings = isP2aSeller ? await getP2aMarginSettings(db, decryptServiceConfig) : null;
         const sellerP2aRate = p2aSettings && p2aSettings.isEnabled !== false ? Number(p2aSettings.p2aSellerMarginPercent || 0) : 0;
+        const admStateRes = await db.query("SELECT state FROM users WHERE role = 'admin' AND state IS NOT NULL AND state <> '' LIMIT 1");
+        const adminState = admStateRes.rows[0]?.state || 'Uttar Pradesh';
 
         const redeemRes = await db.query(
           `SELECT COALESCE(SUM(amount_minor), 0) AS total_redeem_minor
@@ -9202,10 +9683,13 @@ async function handleRequest(request, response) {
           [session.id, start, end],
         );
         const redeemAmountMinor = BigInt(redeemRes.rows[0]?.total_redeem_minor || 0);
+        if (redeemAmountMinor <= 0n) {
+          throw httpError('No eligible payout/redeem transactions found for this month.', 400);
+        }
 
         if (isP2aSeller && sellerP2aRate > 0) {
-          const calc = calculateCommissionReverseGstAmounts(redeemAmountMinor, sellerP2aRate, 2, session.state || '');
-          await db.query(
+          const calc = calculateCommissionReverseGstAmounts(redeemAmountMinor, sellerP2aRate, 2, session.state || '', adminState);
+          const upRes = await db.query(
             `INSERT INTO seller_gst_invoices (
                user_id, month_year, gst_type, redeem_amount_minor, commission_percent,
                commission_amount_minor, taxable_amount_minor, cgst_amount_minor, sgst_amount_minor,
@@ -9226,7 +9710,9 @@ async function handleRequest(request, response) {
                file_mime = EXCLUDED.file_mime,
                file_data = EXCLUDED.file_data,
                status = 'waiting_for_approval',
-               updated_at = now()`,
+               updated_at = now()
+             WHERE seller_gst_invoices.status NOT IN ('approved', 'verified')
+             RETURNING id`,
             [
               session.id, month, redeemAmountMinor.toString(), sellerP2aRate,
               calc.commissionMinor.toString(), calc.taxableMinor.toString(),
@@ -9234,9 +9720,12 @@ async function handleRequest(request, response) {
               calc.tdsMinor.toString(), fileName, fileMime, fileBuffer,
             ],
           );
+          if (!upRes.rowCount) {
+            throw httpError('This month invoice is already approved and locked.', 400);
+          }
         } else {
-          const gst = calculateGstAmounts(redeemAmountMinor, session.state);
-          await db.query(
+          const gst = calculateGstAmounts(redeemAmountMinor, session.state, adminState);
+          const upRes = await db.query(
             `INSERT INTO seller_gst_invoices (
                user_id, month_year, gst_type, redeem_amount_minor, taxable_amount_minor,
                cgst_amount_minor, sgst_amount_minor, igst_amount_minor,
@@ -9246,6 +9735,9 @@ async function handleRequest(request, response) {
              ON CONFLICT (user_id, month_year) DO UPDATE SET
                gst_type = EXCLUDED.gst_type,
                redeem_amount_minor = EXCLUDED.redeem_amount_minor,
+               commission_percent = 0,
+               commission_amount_minor = 0,
+               tds_amount_minor = 0,
                taxable_amount_minor = EXCLUDED.taxable_amount_minor,
                cgst_amount_minor = EXCLUDED.cgst_amount_minor,
                sgst_amount_minor = EXCLUDED.sgst_amount_minor,
@@ -9254,7 +9746,9 @@ async function handleRequest(request, response) {
                file_mime = EXCLUDED.file_mime,
                file_data = EXCLUDED.file_data,
                status = 'waiting_for_approval',
-               updated_at = now()`,
+               updated_at = now()
+             WHERE seller_gst_invoices.status NOT IN ('approved', 'verified')
+             RETURNING id`,
             [
               session.id,
               month,
@@ -9269,6 +9763,9 @@ async function handleRequest(request, response) {
               fileBuffer,
             ],
           );
+          if (!upRes.rowCount) {
+            throw httpError('This month invoice is already approved and locked.', 400);
+          }
         }
 
         sendJson(response, 200, { ok: true, message: 'GST Invoice uploaded successfully. Sent to Admin for approval.' });
@@ -9283,31 +9780,49 @@ async function handleRequest(request, response) {
 
         const input = await readJson(request, 10_000_000);
         const month = String(input.month || '').trim();
-        const fileName = String(input.fileName || 'commission-invoice.pdf').trim();
-        const fileMime = String(input.fileMime || 'application/pdf').trim();
+        const rawFileName = String(input.fileName || 'commission-invoice.pdf').trim();
         const fileDataBase64 = String(input.fileData || '').trim();
 
-        if (!month || !/^\d{4}-\d{2}$/.test(month)) {
+        if (!month || !/^(?:20\d{2})-(0[1-9]|1[0-2])$/.test(month)) {
           throw httpError('Valid month (YYYY-MM) is required.', 400);
         }
-        if (!fileDataBase64) {
-          throw httpError('Commission invoice file is required.', 400);
+
+        let validatedFile;
+        try {
+          validatedFile = decodeAndValidateUpload({
+            base64Input: fileDataBase64,
+            fileName: rawFileName,
+            maxBytes: 5 * 1024 * 1024,
+            allowPdf: true,
+            allowImages: true,
+          });
+        } catch (uploadErr) {
+          throw httpError(uploadErr.message || 'Invalid commission invoice file.', 400);
         }
-        const fileBuffer = Buffer.from(fileDataBase64, 'base64');
-        if (fileBuffer.length > 5 * 1024 * 1024) {
-          throw httpError('File exceeds 5MB size limit.', 400);
+        const { buffer: fileBuffer, mime: fileMime, safeFileName: fileName } = validatedFile;
+
+        const [existingInv, remainingHoldRes] = await Promise.all([
+          db.query('SELECT status FROM buyer_commission_invoices WHERE user_id = $1 AND month_year = $2', [session.id, month]),
+          db.query(
+            `SELECT COALESCE(SUM(amount_minor), 0) AS rem_minor
+             FROM lean_wallet_holds
+             WHERE user_id = $1 AND hold_type = 'p2a_buyer_gst' AND month_year = $2 AND status = 'active'`,
+            [session.id, month],
+          ),
+        ]);
+        const prevStatus = existingInv.rowCount ? String(existingInv.rows[0].status || '').toLowerCase() : '';
+        const remHoldMinor = BigInt(remainingHoldRes.rows[0]?.rem_minor || 0);
+        if (prevStatus === 'approved' && remHoldMinor <= 0n) {
+          throw httpError('Commission invoice for this month is already approved and all GST holds are released.', 400);
         }
 
         const [yearStr, monthStr] = month.split('-');
-        const y = parseInt(yearStr, 10);
-        const m = parseInt(monthStr, 10);
-        const start = `${y}-${String(m).padStart(2, '0')}-01 00:00:00+05:30`;
-        const nextM = m === 12 ? 1 : m + 1;
-        const nextY = m === 12 ? y + 1 : y;
-        const end = `${nextY}-${String(nextM).padStart(2, '0')}-01 00:00:00+05:30`;
+        const { start, end } = getMonthRange(yearStr, monthStr);
 
         const p2aSettings = await getP2aMarginSettings(db, decryptServiceConfig);
         const buyerRate = p2aSettings && p2aSettings.isEnabled !== false ? Number(p2aSettings.p2aBuyerMarginPercent || 0) : 0;
+        const admStateRes = await db.query("SELECT state FROM users WHERE role = 'admin' AND state IS NOT NULL AND state <> '' LIMIT 1");
+        const adminState = admStateRes.rows[0]?.state || 'Uttar Pradesh';
 
         const billRes = await db.query(
           `SELECT COALESCE(SUM(amount_minor), 0) AS total_billing_minor
@@ -9317,7 +9832,10 @@ async function handleRequest(request, response) {
           [session.id, start, end],
         );
         const billingMinor = BigInt(billRes.rows[0]?.total_billing_minor || 0);
-        const calc = calculateCommissionReverseGstAmounts(billingMinor, buyerRate, 0, session.state || '');
+        if (billingMinor <= 0n && remHoldMinor <= 0n) {
+          throw httpError('No eligible P2A billing transactions found for this month.', 400);
+        }
+        const calc = calculateCommissionReverseGstAmounts(billingMinor, buyerRate, 0, session.state || '', adminState);
 
         await db.query(
           `INSERT INTO buyer_commission_invoices (
@@ -9327,7 +9845,14 @@ async function handleRequest(request, response) {
            )
            VALUES ($1, $2, 'P2A', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'waiting_for_approval', now())
            ON CONFLICT (user_id, month_year) DO UPDATE SET
-             billing_amount_minor = CASE WHEN buyer_commission_invoices.billing_amount_minor > 0 THEN buyer_commission_invoices.billing_amount_minor ELSE EXCLUDED.billing_amount_minor END,
+             billing_amount_minor = EXCLUDED.billing_amount_minor,
+             commission_percent = EXCLUDED.commission_percent,
+             commission_amount_minor = EXCLUDED.commission_amount_minor,
+             taxable_amount_minor = EXCLUDED.taxable_amount_minor,
+             cgst_amount_minor = EXCLUDED.cgst_amount_minor,
+             sgst_amount_minor = EXCLUDED.sgst_amount_minor,
+             igst_amount_minor = EXCLUDED.igst_amount_minor,
+             total_gst_minor = EXCLUDED.total_gst_minor,
              file_name = EXCLUDED.file_name,
              file_mime = EXCLUDED.file_mime,
              file_data = EXCLUDED.file_data,
@@ -9363,20 +9888,44 @@ async function handleRequest(request, response) {
           'SELECT aadhar_front_data, aadhar_back_data, pan_card_data FROM user_kyc WHERE user_id = $1',
           [session.id]
         );
-        if (!aadharFront && existingKyc.rows[0]?.aadhar_front_data) {
+        if (aadharFront) {
+          const parsedFront = decodeAndValidateUpload({
+            base64Input: aadharFront,
+            allowPdf: false,
+            allowImages: true,
+            maxBytes: 5 * 1024 * 1024,
+          });
+          aadharFront = `data:${parsedFront.mime};base64,${parsedFront.buffer.toString('base64')}`;
+        } else if (existingKyc.rows[0]?.aadhar_front_data) {
           aadharFront = existingKyc.rows[0].aadhar_front_data;
         }
-        if (!aadharBack && existingKyc.rows[0]?.aadhar_back_data) {
+        if (aadharBack) {
+          const parsedBack = decodeAndValidateUpload({
+            base64Input: aadharBack,
+            allowPdf: false,
+            allowImages: true,
+            maxBytes: 5 * 1024 * 1024,
+          });
+          aadharBack = `data:${parsedBack.mime};base64,${parsedBack.buffer.toString('base64')}`;
+        } else if (existingKyc.rows[0]?.aadhar_back_data) {
           aadharBack = existingKyc.rows[0].aadhar_back_data;
         }
-        if (!panCard && existingKyc.rows[0]?.pan_card_data) {
+        if (panCard) {
+          const parsedPan = decodeAndValidateUpload({
+            base64Input: panCard,
+            allowPdf: false,
+            allowImages: true,
+            maxBytes: 5 * 1024 * 1024,
+          });
+          panCard = `data:${parsedPan.mime};base64,${parsedPan.buffer.toString('base64')}`;
+        } else if (existingKyc.rows[0]?.pan_card_data) {
           panCard = existingKyc.rows[0].pan_card_data;
         }
 
-        if (!aadharNumber || aadharNumber.length < 12) {
+        if (!/^\d{12}$/.test(aadharNumber)) {
           throw httpError('Please enter a valid 12-digit Aadhaar number.', 400);
         }
-        if (!panNumber || panNumber.length !== 10) {
+        if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(panNumber)) {
           throw httpError('Please enter a valid 10-character PAN number.', 400);
         }
         if (!aadharFront) {
@@ -9501,6 +10050,10 @@ async function handleRequest(request, response) {
       }
 
       if (url.pathname === '/api/recharge/operator-lookup' || url.pathname === '/api/operator/lookup') {
+        checkSameOrigin(request);
+        const admin = await getSession(request);
+        if (!admin) throw httpError('login required', 401);
+        if (admin.role !== 'admin') throw httpError('admin access required', 403);
         const input = await readJson(request).catch(() => ({}));
         const mobile = String(input.mobile || input.number || url.searchParams.get('mobile') || '').trim();
         if (!mobile || mobile.replace(/\D/g, '').length < 10) {
@@ -9516,22 +10069,29 @@ async function handleRequest(request, response) {
         return;
       }
       if (url.pathname === '/api/recharge/roffer-lookup' || url.pathname === '/api/roffer/lookup') {
+        checkSameOrigin(request);
+        const admin = await getSession(request);
+        if (!admin) throw httpError('login required', 401);
+        if (admin.role !== 'admin') throw httpError('admin access required', 403);
         const input = await readJson(request).catch(() => ({}));
         const mobile = String(input.mobile || input.number || url.searchParams.get('mobile') || url.searchParams.get('number') || '').trim();
         const opCode = String(input.operatorCode || input.opCode || url.searchParams.get('opCode') || url.searchParams.get('operatorCode') || '1').trim();
         if (!mobile || mobile.replace(/\D/g, '').length < 10) {
           throw httpError('10-digit mobile number is required.', 400);
         }
-        let apiUserId = '5100';
-        let apiPassword = 'amart@74';
+        let apiUserId = '';
+        let apiPassword = '';
         try {
           const cfgRow = await db.query(`SELECT config_ciphertext FROM admin_service_settings WHERE service_key = 'plan_api' AND is_enabled = true LIMIT 1`);
           if (cfgRow.rowCount > 0 && cfgRow.rows[0].config_ciphertext) {
             const dec = decryptServiceConfig(cfgRow.rows[0].config_ciphertext);
-            if (dec && dec.apiUserId) apiUserId = dec.apiUserId;
-            if (dec && dec.apiPassword) apiPassword = dec.apiPassword;
+            apiUserId = String((dec && (dec.ezytmApiUserId || dec.apiUserId)) || '').trim();
+            apiPassword = String((dec && (dec.ezytmApiPassword || dec.apiPassword)) || '').trim();
           }
         } catch (_) {}
+        if (!apiUserId || !apiPassword) {
+          throw httpError('Plan/R-Offer API credentials are not configured in Admin Service Settings.', 400);
+        }
 
         const rofferResult = await fetchEzytmRoffer({
           apiUserId,

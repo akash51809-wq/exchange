@@ -166,15 +166,12 @@ module.exports = function createUserBuyerMarginPage({ db, formatMinorUnits, getS
     const conflict = (dupRes.rows || []).some((row) => {
       const rofferMatches = row.is_roffer === data.isRoffer || row.is_roffer === 'all' || data.isRoffer === 'all';
       if (!rofferMatches) return false;
-      if (row.amount_type === 'all' && data.amountType === 'all') return true;
-      if (row.amount_type === 'fixed' && data.amountType === 'fixed') {
-        return BigInt(row.amount_min_minor || 0) === BigInt(data.amountMin || 0);
-      }
-      if (row.amount_type === 'range' && data.amountType === 'range') {
-        return BigInt(row.amount_min_minor || 0) <= BigInt(data.amountMax || 0)
-          && BigInt(row.amount_max_minor || 0) >= BigInt(data.amountMin || 0);
-      }
-      return false;
+      if (row.amount_type === 'all' || data.amountType === 'all') return true;
+      const rMin = BigInt(row.amount_min_minor || 0);
+      const rMax = row.amount_type === 'fixed' ? rMin : BigInt(row.amount_max_minor || 0);
+      const dMin = BigInt(data.amountMin || 0);
+      const dMax = data.amountType === 'fixed' ? dMin : BigInt(data.amountMax || 0);
+      return rMin <= dMax && rMax >= dMin;
     });
     if (conflict) {
       throw httpError('Duplicate setting: Same Operator, Circle, and Amount rule already exists.', 409);

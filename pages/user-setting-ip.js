@@ -3,6 +3,7 @@
 const { escapeHtml } = require('../lib/page-utils');
 const { renderUserNavigation } = require('../config/user-panel-menu');
 const { addPanelChrome } = require('../lib/panel-chrome');
+const { getWalletMode } = require('../lib/wallet-helper');
 
 module.exports = function createUserSettingIpPage({ db, decryptMobile, getGeneralSettings }) {
 
@@ -26,7 +27,8 @@ module.exports = function createUserSettingIpPage({ db, decryptMobile, getGenera
   }
 
   async function sendUserSettingIpPage(user, response) {
-    const navigation = renderUserNavigation().replace('horizontal-mainwrapper container clearfix', 'horizontal-mainwrapper container-fluid px-2 clearfix');
+    const walletMode = await getWalletMode(db).catch(() => 'single');
+    const navigation = renderUserNavigation(walletMode, '/settings/ip').replace('horizontal-mainwrapper container clearfix', 'horizontal-mainwrapper container-fluid px-2 clearfix');
 
     // Fetch user's registered email and mobile (masked)
     let userMobile = '';

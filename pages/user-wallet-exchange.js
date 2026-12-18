@@ -16,8 +16,10 @@ module.exports = function createUserWalletExchangePage({
    * Helper: format rupees
    */
   function formatRupees(minorValue) {
-    const minor = BigInt(minorValue || 0);
-    return `${minor / 100n}.${String(minor % 100n).padStart(2, '0')}`;
+    const minor = BigInt(minorValue ?? 0);
+    const sign = minor < 0n ? '-' : '';
+    const abs = minor < 0n ? -minor : minor;
+    return `${sign}${abs / 100n}.${String(abs % 100n).padStart(2, '0')}`;
   }
 
   function formatDateTime(isoString) {
@@ -509,14 +511,14 @@ module.exports = function createUserWalletExchangePage({
 
       var data = await res.json();
       if (!res.ok || !data.ok) {
-        errorEl.textContent = data.message || 'Transfer failed. Please try again.';
+        errorEl.textContent = data.error || data.message || 'Transfer failed. Please try again.';
         errorEl.classList.remove('d-none');
         btn.disabled = false;
         btn.innerHTML = originalText;
         return;
       }
 
-      alertEl.innerHTML = '<i class="fa fa-check-circle mr-1"></i> ' + (data.message || '₹' + amount.toFixed(2) + ' transferred successfully!');
+      alertEl.textContent = data.message || '₹' + amount.toFixed(2) + ' transferred successfully!';
       alertEl.classList.remove('d-none');
       amtInput.value = '';
 
@@ -573,7 +575,7 @@ module.exports = function createUserWalletExchangePage({
       throw httpError('Invalid JSON format.', 400);
     }
 
-    const amount = Number(payload.amount);
+    const amountStr = String(payload.amount ?? '').trim();
     const fromWallet = String(payload.fromWallet || 'seller').trim().toLowerCase();
     const toWallet = String(payload.toWallet || 'buyer').trim().toLowerCase();
     const remark = String(payload.remark || '').trim().slice(0, 150);
@@ -583,13 +585,13 @@ module.exports = function createUserWalletExchangePage({
       throw httpError('Transfers are only allowed from Seller Wallet to Buyer Wallet (Buyer to Seller not allowed).', 400);
     }
 
-    if (!Number.isFinite(amount) || amount <= 0) {
-      throw httpError('Valid positive amount required.', 400);
+    if (!/^\d+(\.\d{1,2})?$/.test(amountStr)) {
+      throw httpError('Valid positive amount with up to 2 decimal places is required.', 400);
     }
-
-    const amountMinor = BigInt(Math.round(amount * 100));
-    if (amountMinor <= 0n) {
-      throw httpError('Amount must be at least ₹0.01.', 400);
+    const [wholePart, fracPart = ''] = amountStr.split('.');
+    const amountMinor = (BigInt(wholePart) * 100n) + BigInt(fracPart.padEnd(2, '0'));
+    if (amountMinor <= 0n || amountMinor > 1000000000n) {
+      throw httpError('Amount must be between ₹0.01 and ₹1,00,00,000.00.', 400);
     }
 
     const client = await db.connect();
@@ -642,22 +644,6 @@ module.exports = function createUserWalletExchangePage({
       );
 
       // Record transfer in wallet_exchange_transfers audit table
-      await client.query(`
-        CREATE TABLE IF NOT EXISTS wallet_exchange_transfers (
-          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-          amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
-          from_wallet TEXT NOT NULL DEFAULT 'seller',
-          to_wallet TEXT NOT NULL DEFAULT 'buyer',
-          prev_seller_minor BIGINT NOT NULL,
-          prev_buyer_minor BIGINT NOT NULL,
-          new_seller_minor BIGINT NOT NULL,
-          new_buyer_minor BIGINT NOT NULL,
-          remark TEXT,
-          created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-        );
-      `);
-
       const xferRes = await client.query(
         `INSERT INTO wallet_exchange_transfers (
            user_id, amount_minor, from_wallet, to_wallet,

@@ -3,11 +3,13 @@
 const { escapeHtml } = require('../lib/page-utils');
 const { renderUserNavigation } = require('../config/user-panel-menu');
 const { addPanelChrome } = require('../lib/panel-chrome');
+const { getWalletMode } = require('../lib/wallet-helper');
 
 module.exports = function createUserSettingCallbackPage({ db, decryptMobile }) {
 
   async function sendUserSettingCallbackPage(user, response) {
-    const navigation = renderUserNavigation().replace('horizontal-mainwrapper container clearfix', 'horizontal-mainwrapper container-fluid px-2 clearfix');
+    const walletMode = await getWalletMode(db).catch(() => 'single');
+    const navigation = renderUserNavigation(walletMode, '/settings/callback').replace('horizontal-mainwrapper container clearfix', 'horizontal-mainwrapper container-fluid px-2 clearfix');
 
     // Fetch user details including callback_url, email, phone
     const userRes = await db.query('SELECT callback_url, email, phone_ciphertext FROM users WHERE id = $1', [user.id]);

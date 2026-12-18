@@ -22,11 +22,12 @@ module.exports = function createAdminRefundReportPage({
 }) {
 
   function getTodayString() {
-    const d = new Date();
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
   }
 
   function formatDateTime(isoString) {
@@ -94,7 +95,11 @@ module.exports = function createAdminRefundReportPage({
       const reason = row.dispute_resolution_note || row.dispute_reason || (row.response_payload && row.response_payload.admin_failed_reason) || 'Failed Recharge Refund';
       const walletRef = `adm_fail_ref_${row.id.slice(0, 8)}`;
 
-      const sanitize = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+      const sanitize = (val) => {
+        let s = String(val ?? '');
+        if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+        return `"${s.replace(/"/g, '""')}"`;
+      };
 
       return [
         sanitize('RCH-' + row.id.slice(0, 8).toUpperCase()),
@@ -122,6 +127,7 @@ module.exports = function createAdminRefundReportPage({
       'content-type': 'text/csv; charset=utf-8',
       'content-disposition': `attachment; filename="refund-report-${getTodayString()}.csv"`,
       'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
     });
     response.end('\uFEFF' + csvHeader + csvRows);
   }
@@ -130,16 +136,19 @@ module.exports = function createAdminRefundReportPage({
    * Main Page Renderer: GET /admin/reports/refund-report
    */
   async function sendAdminRefundReportPage(admin, response, searchParams) {
+    const rawFromDate = String(searchParams.get('fromDate') || '').trim();
+    const rawToDate = String(searchParams.get('toDate') || '').trim();
+    const rawLimit = parseInt(searchParams.get('limit') || '200', 10);
     const filters = {
-      fromDate: String(searchParams.get('fromDate') || '').trim(),
-      toDate: String(searchParams.get('toDate') || '').trim(),
+      fromDate: /^\d{4}-\d{2}-\d{2}$/.test(rawFromDate) ? rawFromDate : '',
+      toDate: /^\d{4}-\d{2}-\d{2}$/.test(rawToDate) ? rawToDate : '',
       userId: String(searchParams.get('userId') || '').trim(),
       userRole: String(searchParams.get('userRole') || 'all').trim().toLowerCase(), // all, buyer, seller
       refundType: String(searchParams.get('refundType') || 'all').trim().toLowerCase(), // all, admin, dispute, system
       operatorId: String(searchParams.get('operatorId') || '').trim(),
       circle: String(searchParams.get('circle') || '').trim(),
       search: String(searchParams.get('search') || '').trim().slice(0, 80),
-      limit: Math.min(Math.max(parseInt(searchParams.get('limit') || '200', 10), 10), 1000),
+      limit: Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 10), 1000) : 200,
     };
 
     // 1. Fetch Users & Operators for filter dropdowns
@@ -218,8 +227,18 @@ module.exports = function createAdminRefundReportPage({
       FROM recharge_orders r
       LEFT JOIN users u_buyer ON u_buyer.id = r.user_id
       LEFT JOIN users u_seller ON u_seller.id = r.seller_user_id
-      LEFT JOIN recharge_disputes d ON d.order_id = r.id
-      LEFT JOIN wallet_entries w_ref ON w_ref.reference_id = r.id AND (w_ref.entry_type = 'refund' OR w_ref.reference_type = 'admin_failed_refund')
+      LEFT JOIN (
+        SELECT DISTINCT ON (order_id) order_id, dispute_code, reason, status, resolution_note
+        FROM recharge_disputes
+        ORDER BY order_id, created_at DESC
+      ) d ON d.order_id = r.id
+      LEFT JOIN LATERAL (
+        SELECT id, idempotency_key, amount_minor
+        FROM wallet_entries
+        WHERE reference_id = r.id AND (entry_type = 'refund' OR reference_type = 'admin_failed_refund')
+        ORDER BY created_at DESC
+        LIMIT 1
+      ) w_ref ON TRUE
       ${whereClause}
       ORDER BY COALESCE(r.dispute_resolved_at, r.updated_at, r.created_at) DESC
       ${limitClause}
@@ -256,7 +275,8 @@ module.exports = function createAdminRefundReportPage({
         `SELECT COUNT(id) AS today_count, COALESCE(SUM(amount_minor), 0) AS today_minor
          FROM recharge_orders
          WHERE (status = 'refunded' OR status = 'failed' OR dispute_status = 'accepted')
-           AND COALESCE(dispute_resolved_at, updated_at, created_at) >= (CURRENT_DATE::timestamp AT TIME ZONE 'Asia/Kolkata')`
+           AND COALESCE(dispute_resolved_at, updated_at, created_at) >= ($1::date::timestamp AT TIME ZONE 'Asia/Kolkata')`,
+        [getTodayString()]
       );
       if (todayRes.rowCount > 0) {
         todayRefundCount = Number(todayRes.rows[0].today_count || 0);
@@ -842,6 +862,12 @@ module.exports = function createAdminRefundReportPage({
       document.getElementById('refundFilterForm').submit();
     }
 
+    function escHtml(v) {
+      return String(v ?? '').replace(/[&<>"']/g, function(ch) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+      });
+    }
+
     $(document).on('click', '.btn-show-all-tables', function() {
       const dataStr = $(this).attr('data-json');
       let data = {};
@@ -850,56 +876,56 @@ module.exports = function createAdminRefundReportPage({
       // 1. Fill recharge_orders
       const r = data.recharge_order || {};
       let rHtml = '';
-      rHtml += '<tr><th class="bg-light" style="width:200px;">id (UUID)</th><td class="font-monospace font-weight-bold text-primary">' + (r.id || '-') + '</td></tr>';
-      rHtml += '<tr><th class="bg-light">idempotency_key</th><td class="font-monospace">' + (r.idempotency_key || '-') + '</td></tr>';
-      rHtml += '<tr><th class="bg-light">status</th><td><span class="badge badge-danger">' + (r.status || '-').toUpperCase() + '</span></td></tr>';
-      rHtml += '<tr><th class="bg-light">mobile_number</th><td class="font-monospace font-weight-bold">' + (r.mobile_number || '-') + '</td></tr>';
-      rHtml += '<tr><th class="bg-light">operator_name / code</th><td>' + (r.operator_name || '-') + ' (' + (r.operator_code || '-') + ')</td></tr>';
-      rHtml += '<tr><th class="bg-light">circle_name</th><td>' + (r.circle_name || 'All') + '</td></tr>';
-      rHtml += '<tr><th class="bg-light">amount_minor (Gross)</th><td class="font-weight-bold">₹' + (r.amount || '0.00') + '</td></tr>';
-      rHtml += '<tr><th class="bg-light">margin_minor (Buyer Comm)</th><td class="text-danger font-weight-bold">₹' + (r.margin || '0.00') + '</td></tr>';
-      rHtml += '<tr><th class="bg-light">cost_minor (Net Refunded)</th><td class="text-success font-weight-bold">₹' + (r.net_cost || '0.00') + '</td></tr>';
-      rHtml += '<tr><th class="bg-light">provider_reference</th><td class="font-monospace">' + (r.provider_reference || '-') + '</td></tr>';
-      rHtml += '<tr><th class="bg-light">created_at</th><td>' + (r.created_at || '-') + '</td></tr>';
-      rHtml += '<tr><th class="bg-light">updated_at</th><td>' + (r.updated_at || '-') + '</td></tr>';
-      rHtml += '<tr><th class="bg-light">dispute_reason</th><td>' + (r.dispute_reason || '-') + '</td></tr>';
-      rHtml += '<tr><th class="bg-light">dispute_resolution_note</th><td>' + (r.dispute_resolution_note || '-') + '</td></tr>';
+      rHtml += '<tr><th class="bg-light" style="width:200px;">id (UUID)</th><td class="font-monospace font-weight-bold text-primary">' + escHtml(r.id || '-') + '</td></tr>';
+      rHtml += '<tr><th class="bg-light">idempotency_key</th><td class="font-monospace">' + escHtml(r.idempotency_key || '-') + '</td></tr>';
+      rHtml += '<tr><th class="bg-light">status</th><td><span class="badge badge-danger">' + escHtml((r.status || '-').toUpperCase()) + '</span></td></tr>';
+      rHtml += '<tr><th class="bg-light">mobile_number</th><td class="font-monospace font-weight-bold">' + escHtml(r.mobile_number || '-') + '</td></tr>';
+      rHtml += '<tr><th class="bg-light">operator_name / code</th><td>' + escHtml(r.operator_name || '-') + ' (' + escHtml(r.operator_code || '-') + ')</td></tr>';
+      rHtml += '<tr><th class="bg-light">circle_name</th><td>' + escHtml(r.circle_name || 'All') + '</td></tr>';
+      rHtml += '<tr><th class="bg-light">amount_minor (Gross)</th><td class="font-weight-bold">₹' + escHtml(r.amount || '0.00') + '</td></tr>';
+      rHtml += '<tr><th class="bg-light">margin_minor (Buyer Comm)</th><td class="text-danger font-weight-bold">₹' + escHtml(r.margin || '0.00') + '</td></tr>';
+      rHtml += '<tr><th class="bg-light">cost_minor (Net Refunded)</th><td class="text-success font-weight-bold">₹' + escHtml(r.net_cost || '0.00') + '</td></tr>';
+      rHtml += '<tr><th class="bg-light">provider_reference</th><td class="font-monospace">' + escHtml(r.provider_reference || '-') + '</td></tr>';
+      rHtml += '<tr><th class="bg-light">created_at</th><td>' + escHtml(r.created_at || '-') + '</td></tr>';
+      rHtml += '<tr><th class="bg-light">updated_at</th><td>' + escHtml(r.updated_at || '-') + '</td></tr>';
+      rHtml += '<tr><th class="bg-light">dispute_reason</th><td>' + escHtml(r.dispute_reason || '-') + '</td></tr>';
+      rHtml += '<tr><th class="bg-light">dispute_resolution_note</th><td>' + escHtml(r.dispute_resolution_note || '-') + '</td></tr>';
       $('#inspectRechargeTable').html(rHtml);
 
       // 2. Fill Buyer & Seller
       const b = data.buyer_user || {};
       let bHtml = '';
-      bHtml += '<tr><th class="bg-light" style="width:140px;">User ID</th><td class="font-monospace small">' + (b.id || '-') + '</td></tr>';
-      bHtml += '<tr><th class="bg-light">Username</th><td class="font-weight-bold text-dark font-monospace">@' + (b.username || '-') + '</td></tr>';
-      bHtml += '<tr><th class="bg-light">Full Name</th><td>' + (b.name || '-') + '</td></tr>';
-      bHtml += '<tr><th class="bg-light">Business Name</th><td>' + (b.business_name || '-') + '</td></tr>';
+      bHtml += '<tr><th class="bg-light" style="width:140px;">User ID</th><td class="font-monospace small">' + escHtml(b.id || '-') + '</td></tr>';
+      bHtml += '<tr><th class="bg-light">Username</th><td class="font-weight-bold text-dark font-monospace">@' + escHtml(b.username || '-') + '</td></tr>';
+      bHtml += '<tr><th class="bg-light">Full Name</th><td>' + escHtml(b.name || '-') + '</td></tr>';
+      bHtml += '<tr><th class="bg-light">Business Name</th><td>' + escHtml(b.business_name || '-') + '</td></tr>';
       $('#inspectBuyerTable').html(bHtml);
 
       const s = data.seller_user || {};
       let sHtml = '';
-      sHtml += '<tr><th class="bg-light" style="width:140px;">Seller User ID</th><td class="font-monospace small">' + (s.id || '-') + '</td></tr>';
-      sHtml += '<tr><th class="bg-light">Username</th><td class="font-weight-bold text-dark font-monospace">@' + (s.username || '-') + '</td></tr>';
-      sHtml += '<tr><th class="bg-light">Full Name</th><td>' + (s.name || '-') + '</td></tr>';
-      sHtml += '<tr><th class="bg-light">Business Name</th><td>' + (s.business_name || '-') + '</td></tr>';
+      sHtml += '<tr><th class="bg-light" style="width:140px;">Seller User ID</th><td class="font-monospace small">' + escHtml(s.id || '-') + '</td></tr>';
+      sHtml += '<tr><th class="bg-light">Username</th><td class="font-weight-bold text-dark font-monospace">@' + escHtml(s.username || '-') + '</td></tr>';
+      sHtml += '<tr><th class="bg-light">Full Name</th><td>' + escHtml(s.name || '-') + '</td></tr>';
+      sHtml += '<tr><th class="bg-light">Business Name</th><td>' + escHtml(s.business_name || '-') + '</td></tr>';
       $('#inspectSellerTable').html(sHtml);
 
       // 3. Fill Wallet Entries
       const w = data.wallet_refund_entry || {};
       let wHtml = '';
       wHtml += '<tr><th class="bg-light" style="width:180px;">entry_type</th><td><span class="badge badge-success">REFUND</span></td></tr>';
-      wHtml += '<tr><th class="bg-light">idempotency_key</th><td class="font-monospace text-primary font-weight-bold">' + (w.idempotency_key || '-') + '</td></tr>';
-      wHtml += '<tr><th class="bg-light">amount credited</th><td class="font-weight-bold text-success font-monospace">₹' + (w.amount || '0.00') + '</td></tr>';
-      wHtml += '<tr><th class="bg-light">reference_id</th><td class="font-monospace">' + (r.id || '-') + '</td></tr>';
+      wHtml += '<tr><th class="bg-light">idempotency_key</th><td class="font-monospace text-primary font-weight-bold">' + escHtml(w.idempotency_key || '-') + '</td></tr>';
+      wHtml += '<tr><th class="bg-light">amount credited</th><td class="font-weight-bold text-success font-monospace">₹' + escHtml(w.amount || '0.00') + '</td></tr>';
+      wHtml += '<tr><th class="bg-light">reference_id</th><td class="font-monospace">' + escHtml(r.id || '-') + '</td></tr>';
       $('#inspectWalletTable').html(wHtml);
 
       // 4. Fill Dispute
       const d = data.dispute_record;
       if (d) {
         let dHtml = '<table class="table table-sm table-bordered" style="font-size:12.5px;">';
-        dHtml += '<tr><th class="bg-light" style="width:160px;">dispute_code</th><td class="font-monospace font-weight-bold text-danger">' + (d.code || '-') + '</td></tr>';
-        dHtml += '<tr><th class="bg-light">reason</th><td>' + (d.reason || '-') + '</td></tr>';
-        dHtml += '<tr><th class="bg-light">status</th><td><span class="badge badge-success">' + (d.status || '-').toUpperCase() + '</span></td></tr>';
-        dHtml += '<tr><th class="bg-light">resolution_note</th><td>' + (d.resolution_note || '-') + '</td></tr>';
+        dHtml += '<tr><th class="bg-light" style="width:160px;">dispute_code</th><td class="font-monospace font-weight-bold text-danger">' + escHtml(d.code || '-') + '</td></tr>';
+        dHtml += '<tr><th class="bg-light">reason</th><td>' + escHtml(d.reason || '-') + '</td></tr>';
+        dHtml += '<tr><th class="bg-light">status</th><td><span class="badge badge-success">' + escHtml((d.status || '-').toUpperCase()) + '</span></td></tr>';
+        dHtml += '<tr><th class="bg-light">resolution_note</th><td>' + escHtml(d.resolution_note || '-') + '</td></tr>';
         dHtml += '</table>';
         $('#disputeArea').html(dHtml);
       } else {
@@ -929,6 +955,10 @@ module.exports = function createAdminRefundReportPage({
     response.writeHead(200, {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store, no-cache, must-revalidate',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
     });
     response.end(finalHtml);
   }

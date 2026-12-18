@@ -35,10 +35,12 @@ module.exports = function createAdminDisputesPage({ db, formatMinorUnits, decryp
   }
 
   async function sendAdminDisputesPage(admin, response, searchParams) {
+    const rawFromDate = String(searchParams.get('fromDate') || '').trim();
+    const rawToDate = String(searchParams.get('toDate') || '').trim();
     const filters = {
       limit: String(searchParams.get('limit') || '50').trim(),
-      fromDate: String(searchParams.get('fromDate') || '').trim(),
-      toDate: String(searchParams.get('toDate') || '').trim(),
+      fromDate: /^\d{4}-\d{2}-\d{2}$/.test(rawFromDate) ? rawFromDate : '',
+      toDate: /^\d{4}-\d{2}-\d{2}$/.test(rawToDate) ? rawToDate : '',
       status: String(searchParams.get('status') || '').trim().toLowerCase(),
       operatorId: String(searchParams.get('operatorId') || '').trim(),
       search: String(searchParams.get('search') || '').trim().slice(0, 80),
@@ -663,6 +665,7 @@ module.exports = function createAdminDisputesPage({ db, formatMinorUnits, decryp
 
         const endpoint = action === 'accept' ? '/api/admin/disputes/accept' : '/api/admin/disputes/reject';
 
+        let succeeded = false;
         try {
           const res = await fetch(endpoint, {
             method: 'POST',
@@ -673,6 +676,7 @@ module.exports = function createAdminDisputesPage({ db, formatMinorUnits, decryp
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Failed to update dispute.');
 
+          succeeded = true;
           adminModal.modal('hide');
           topAlert.textContent = '✓ Dispute successfully updated!';
           topAlert.style.display = 'block';
@@ -681,7 +685,9 @@ module.exports = function createAdminDisputesPage({ db, formatMinorUnits, decryp
           modalError.textContent = err.message;
           modalError.style.display = 'block';
         } finally {
-          btnSubmit.disabled = false;
+          if (!succeeded) {
+            btnSubmit.disabled = false;
+          }
         }
       });
     }

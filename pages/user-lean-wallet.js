@@ -51,18 +51,31 @@ module.exports = function createUserLeanWalletPage({ db, formatMinorUnits }) {
     const statusFilter = String(searchParams.get('status') || 'all').trim().toLowerCase();
     const typeFilter = String(searchParams.get('type') || 'all').trim().toLowerCase();
 
-    // Query combined Lean Wallet items (seller_wallet_liens + lean_wallet_holds)
+    // Query combined Lean Wallet items (seller_wallet_liens + lean_wallet_holds) with SQL filters before LIMIT
     const rows = [];
+    const dispConds = ['seller_user_id = $1'];
+    const dispVals = [user.id];
+    if (statusFilter !== 'all' && ['active', 'released', 'deducted'].includes(statusFilter)) {
+      dispVals.push(statusFilter);
+      dispConds.push(`status = $${dispVals.length}`);
+    }
+    if (typeFilter === 'dispute' || typeFilter === 'refund_penalty') {
+      dispVals.push(typeFilter);
+      dispConds.push(`lien_type = $${dispVals.length}`);
+    } else if (typeFilter !== 'all') {
+      dispConds.push('FALSE');
+    }
+
     try {
       const disputeRes = await db.query(
         `SELECT id, order_id AS reference_id, 'recharge_order' AS reference_type, lien_type AS hold_type,
                 'seller' AS wallet_scope, base_recharge_minor AS base_amount_minor, multiplier,
                 amount_minor, status, expires_at, released_at, release_reason AS release_note, created_at
          FROM seller_wallet_liens
-         WHERE seller_user_id = $1
+         WHERE ${dispConds.join(' AND ')}
          ORDER BY created_at DESC
          LIMIT 200`,
-        [user.id],
+        dispVals,
       );
       for (const r of disputeRes.rows) {
         rows.push({
@@ -72,16 +85,29 @@ module.exports = function createUserLeanWalletPage({ db, formatMinorUnits }) {
       }
     } catch (_) {}
 
+    const holdConds = ['user_id = $1', 'amount_minor > 0'];
+    const holdVals = [user.id];
+    if (statusFilter !== 'all' && ['active', 'released', 'deducted'].includes(statusFilter)) {
+      holdVals.push(statusFilter);
+      holdConds.push(`status = $${holdVals.length}`);
+    }
+    if (typeFilter !== 'all' && ['p2a_seller_gst', 'p2a_buyer_gst', 'admin_hold'].includes(typeFilter)) {
+      holdVals.push(typeFilter);
+      holdConds.push(`hold_type = $${holdVals.length}`);
+    } else if (typeFilter === 'dispute' || typeFilter === 'refund_penalty') {
+      holdConds.push('FALSE');
+    }
+
     try {
       const extraRes = await db.query(
         `SELECT id, reference_id, reference_type, hold_type, wallet_scope, month_year,
                 base_amount_minor, commission_percent, commission_minor, taxable_minor, gst_minor, tds_minor,
                 amount_minor, status, released_at, release_note, created_at
          FROM lean_wallet_holds
-         WHERE user_id = $1
+         WHERE ${holdConds.join(' AND ')}
          ORDER BY created_at DESC
          LIMIT 300`,
-        [user.id],
+        holdVals,
       );
       for (const r of extraRes.rows) {
         rows.push({
@@ -92,12 +118,7 @@ module.exports = function createUserLeanWalletPage({ db, formatMinorUnits }) {
     } catch (_) {}
 
     rows.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-
-    const filteredRows = rows.filter((r) => {
-      if (statusFilter !== 'all' && String(r.status || '').toLowerCase() !== statusFilter) return false;
-      if (typeFilter !== 'all' && String(r.hold_type || '').toLowerCase() !== typeFilter) return false;
-      return true;
-    });
+    const filteredRows = rows;
 
     const b = balanceData.breakdown || {};
     const totalLeanStr = balanceData.formatted.leanBalance || balanceData.formatted.activeLien || '0.00';

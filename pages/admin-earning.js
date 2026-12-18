@@ -23,11 +23,15 @@ module.exports = function createAdminEarningPage({
 }) {
 
   function getTodayString() {
-    const d = new Date();
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+    const map = {};
+    for (const p of parts) map[p.type] = p.value;
+    return `${map.year}-${map.month}-${map.day}`;
   }
 
   function formatDateTime(isoString) {
@@ -135,7 +139,11 @@ module.exports = function createAdminEarningPage({
         durationSec = (diffMs / 1000).toFixed(1) + 's';
       }
 
-      const sanitize = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+      const sanitize = (val) => {
+        let s = String(val ?? '');
+        if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+        return `"${s.replace(/"/g, '""')}"`;
+      };
 
       return [
         sanitize('RCH-' + row.id.slice(0, 8).toUpperCase()),
@@ -160,10 +168,12 @@ module.exports = function createAdminEarningPage({
       ].join(',');
     }).join('\r\n');
 
+    const safeToday = getTodayString().replace(/[^0-9-]/g, '');
     response.writeHead(200, {
       'content-type': 'text/csv; charset=utf-8',
-      'content-disposition': `attachment; filename="admin-earning-report-${getTodayString()}.csv"`,
+      'content-disposition': `attachment; filename="admin-earning-report-${safeToday}.csv"`,
       'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
     });
     // Add UTF-8 BOM for Microsoft Excel compatibility
     response.end('\uFEFF' + csvHeader + csvRows);
@@ -181,16 +191,21 @@ module.exports = function createAdminEarningPage({
     // 2. Parse request query filters
     const marginDiffQueryRaw = searchParams.get('marginDiff');
     const hasManualOverride = marginDiffQueryRaw !== null && String(marginDiffQueryRaw).trim() !== '' && !isNaN(parseFloat(marginDiffQueryRaw));
+    const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+    const rawFromDate = String(searchParams.get('fromDate') || '').trim();
+    const rawToDate = String(searchParams.get('toDate') || '').trim();
+    const parsedLimit = parseInt(searchParams.get('limit') || '500', 10);
+    const safeLimit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 10), 2000) : 500;
     const filters = {
-      fromDate: String(searchParams.get('fromDate') || '').trim(),
-      toDate: String(searchParams.get('toDate') || '').trim(),
+      fromDate: DATE_REGEX.test(rawFromDate) ? rawFromDate : '',
+      toDate: DATE_REGEX.test(rawToDate) ? rawToDate : '',
       partyId: String(searchParams.get('partyId') || '').trim(),
       partyRole: String(searchParams.get('partyRole') || 'all').trim().toLowerCase(), // 'all', 'buyer', 'seller'
       status: String(searchParams.get('status') || '').trim().toLowerCase(), // all, successful, pending, failed, refunded
       operatorId: String(searchParams.get('operatorId') || '').trim(),
       circle: String(searchParams.get('circle') || '').trim(),
       search: String(searchParams.get('search') || '').trim().slice(0, 80),
-      limit: Math.min(Math.max(parseInt(searchParams.get('limit') || '500', 10), 10), 2000),
+      limit: safeLimit,
       // Optional margin diff override (simulates fixed rate across txns when manually supplied)
       marginDiff: hasManualOverride ? Math.max(0, parseFloat(marginDiffQueryRaw)) : settingConfig.p2aPercent,
     };
@@ -1028,6 +1043,10 @@ module.exports = function createAdminEarningPage({
     response.writeHead(200, {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store, no-cache, must-revalidate',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
     });
     response.end(finalHtml);
   }

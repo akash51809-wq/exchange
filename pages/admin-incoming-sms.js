@@ -1,6 +1,7 @@
 'use strict';
 
 const { escapeHtml } = require('../lib/page-utils');
+const { renderAdminNavigation } = require('../config/admin-panel-menu');
 const { addPanelChrome } = require('../lib/panel-chrome');
 const {
   getIncomingSmsStats,
@@ -45,7 +46,10 @@ module.exports = function createAdminIncomingSmsPage({
   }
 
   function sanitizeCsv(val) {
-    const str = String(val ?? '');
+    let str = String(val ?? '');
+    if (/^[=+\-@\t\r]/.test(str)) {
+      str = "'" + str;
+    }
     return `"${str.replace(/"/g, '""')}"`;
   }
 
@@ -82,13 +86,17 @@ module.exports = function createAdminIncomingSmsPage({
    */
   async function sendAdminIncomingSmsPage(admin, response, url) {
     const params = url.searchParams;
-    const fromDate = params.get('from_date') || '';
-    const toDate = params.get('to_date') || '';
+    const rawFrom = String(params.get('from_date') || '').trim();
+    const rawTo = String(params.get('to_date') || '').trim();
+    const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(rawFrom) ? rawFrom : '';
+    const toDate = /^\d{4}-\d{2}-\d{2}$/.test(rawTo) ? rawTo : '';
     const status = params.get('status') || 'all';
     const bank = params.get('bank') || 'all';
     const query = params.get('q') || '';
-    const page = Math.max(1, parseInt(params.get('page') || '1', 10));
-    const limit = Math.max(10, Math.min(100, parseInt(params.get('limit') || String(PAGE_SIZE), 10)));
+    const parsedPage = parseInt(params.get('page') || '1', 10);
+    const page = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+    const parsedLimit = parseInt(params.get('limit') || String(PAGE_SIZE), 10);
+    const limit = Number.isFinite(parsedLimit) ? Math.max(10, Math.min(100, parsedLimit)) : PAGE_SIZE;
     const download = params.get('download');
 
     // 1) Fetch service configuration
@@ -184,13 +192,16 @@ module.exports = function createAdminIncomingSmsPage({
       ? chartDays.map(d => {
           const totalH = Math.round(((d.count_total || 0) / maxSmsCount) * 110);
           const apprH = Math.round(((d.count_approved || 0) / maxSmsCount) * 110);
-          const label = d.day ? d.day.slice(5) : ''; // MM-DD
+          const label = escapeHtml(d.day ? String(d.day).slice(5) : ''); // MM-DD
+          const fullDay = escapeHtml(d.day || '');
+          const cntTot = Number(d.count_total || 0);
+          const cntAppr = Number(d.count_approved || 0);
           return `
             <div class="chart-col d-flex flex-column align-items-center" style="flex:1; min-width:32px;">
-              <div class="small font-weight-bold text-muted mb-1" style="font-size:10px;">${d.count_total}</div>
+              <div class="small font-weight-bold text-muted mb-1" style="font-size:10px;">${cntTot}</div>
               <div class="chart-bar-wrap d-flex align-items-end justify-content-center" style="height:120px; width:100%; position:relative;">
-                <div class="bar-total bg-primary opacity-50" style="width:16px; height:${Math.max(4, totalH)}px; border-radius:4px 4px 0 0;" title="Total: ${d.count_total} SMS on ${d.day}"></div>
-                <div class="bar-appr bg-success" style="width:16px; height:${Math.max(0, apprH)}px; position:absolute; bottom:0; border-radius:4px 4px 0 0;" title="Auto-Approved: ${d.count_approved} on ${d.day}"></div>
+                <div class="bar-total bg-primary opacity-50" style="width:16px; height:${Math.max(4, totalH)}px; border-radius:4px 4px 0 0;" title="Total: ${cntTot} SMS on ${fullDay}"></div>
+                <div class="bar-appr bg-success" style="width:16px; height:${Math.max(0, apprH)}px; position:absolute; bottom:0; border-radius:4px 4px 0 0;" title="Auto-Approved: ${cntAppr} on ${fullDay}"></div>
               </div>
               <div class="chart-label text-muted small mt-1 font-monospace" style="font-size:10px;">${label}</div>
             </div>`;
@@ -313,6 +324,7 @@ module.exports = function createAdminIncomingSmsPage({
 <body>
 <div class="page">
   <div class="page-main">
+    ${renderAdminNavigation('/admin/reports/incoming-sms')}
 
     <main class="main-content">
       <div class="container-fluid px-3 pt-3 pb-5">
@@ -558,14 +570,19 @@ module.exports = function createAdminIncomingSmsPage({
               <li class="page-item ${logData.page <= 1 ? 'disabled' : ''}">
                 <a class="page-link" href="${prevUrl}">&laquo; Prev</a>
               </li>
-              ${Array.from({ length: Math.min(5, logData.totalPages) }, (_, i) => {
-                const pageNum = i + 1;
-                return `
-                  <li class="page-item ${pageNum === logData.page ? 'active' : ''}">
-                    <a class="page-link" href="${buildPageUrl(pageNum)}">${pageNum}</a>
-                  </li>
-                `;
-              }).join('')}
+              ${(() => {
+                const startPage = Math.max(1, Math.min(logData.page - 2, logData.totalPages - 4));
+                const endPage = Math.min(logData.totalPages, startPage + 4);
+                const pages = [];
+                for (let p = startPage; p <= endPage; p++) {
+                  pages.push(`
+                    <li class="page-item ${p === logData.page ? 'active' : ''}">
+                      <a class="page-link" href="${buildPageUrl(p)}">${p}</a>
+                    </li>
+                  `);
+                }
+                return pages.join('');
+              })()}
               <li class="page-item ${logData.page >= logData.totalPages ? 'disabled' : ''}">
                 <a class="page-link" href="${nextUrl}">Next &raquo;</a>
               </li>
@@ -767,33 +784,36 @@ module.exports = function createAdminIncomingSmsPage({
     resBox.style.display = 'none';
 
     try {
-      const resp = await fetch('/api/webhook/incoming-sms', {
+      const resp = await fetch('/api/admin/settings/services/incoming-sms/test', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           sender: document.getElementById('simSender').value,
           message: document.getElementById('simMessageText').value,
           sim: '0',
-          isSimulation: false,
         }),
       });
       const data = await resp.json();
       resBox.style.display = 'block';
+      resBox.textContent = '';
       if (resp.ok) {
         resBox.className = 'p-2 border rounded small bg-light text-success font-weight-bold';
-        resBox.innerHTML = '<i class="fa fa-check-circle mr-1"></i>' + (data.message || 'Processed successfully!') +
-          '<div class="mt-1 font-monospace text-dark font-weight-normal">' +
-          'Status: ' + (data.matchStatus || 'unmatched') + ' | Detected: ₹' + (data.amountStr || '0') + ' | UTR: ' + (data.utr || 'N/A') +
-          '</div>';
-        setTimeout(() => { location.reload(); }, 2000);
+        const line1 = document.createElement('div');
+        line1.textContent = '✓ ' + (data.message || 'Simulated successfully!');
+        const line2 = document.createElement('div');
+        line2.className = 'mt-1 font-monospace text-dark font-weight-normal';
+        line2.textContent = 'Status: ' + (data.matchStatus || 'unmatched') + ' | Detected: ₹' + (data.amountStr || '0') + ' | UTR: ' + (data.utr || 'N/A');
+        resBox.appendChild(line1);
+        resBox.appendChild(line2);
       } else {
         resBox.className = 'p-2 border rounded small bg-light text-danger font-weight-bold';
-        resBox.innerHTML = '<i class="fa fa-exclamation-triangle mr-1"></i>' + (data.error || 'Failed to process');
+        resBox.textContent = '⚠ ' + (data.error || 'Failed to process');
       }
     } catch (err) {
       resBox.style.display = 'block';
       resBox.className = 'p-2 border rounded small bg-light text-danger font-weight-bold';
-      resBox.innerHTML = '<i class="fa fa-exclamation-triangle mr-1"></i>Error: ' + err.message;
+      resBox.textContent = '⚠ Error: ' + err.message;
     } finally {
       btn.disabled = false;
     }
@@ -826,6 +846,7 @@ module.exports = function createAdminIncomingSmsPage({
       'x-content-type-options': 'nosniff',
       'x-frame-options': 'DENY',
       'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
     });
     response.end(await addPanelChrome(fullHtml, { role: 'admin', currentPath: '/admin/reports/incoming-sms' }));
   }

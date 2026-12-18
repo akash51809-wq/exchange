@@ -7,11 +7,12 @@ const { addPanelChrome } = require('../lib/panel-chrome');
 module.exports = function createUserReportAccountStatementPage({ db, formatMinorUnits }) {
 
   function getTodayString() {
-    const d = new Date();
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
   }
 
   function formatDateTime(isoString) {
@@ -38,8 +39,10 @@ module.exports = function createUserReportAccountStatementPage({ db, formatMinor
     const today = getTodayString();
 
     const topFilter = String(searchParams.get('top') || '20').trim().toLowerCase(); // '20', '50', '100', 'all'
-    const fromDate = String(searchParams.get('fromDate') || '').trim();
-    const toDate = String(searchParams.get('toDate') || '').trim();
+    const rawFromDate = String(searchParams.get('fromDate') || '').trim();
+    const rawToDate = String(searchParams.get('toDate') || '').trim();
+    const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(rawFromDate) ? rawFromDate : '';
+    const toDate = /^\d{4}-\d{2}-\d{2}$/.test(rawToDate) ? rawToDate : '';
 
     let limitClause = 'LIMIT 20';
     if (topFilter === '50') limitClause = 'LIMIT 50';
@@ -47,8 +50,15 @@ module.exports = function createUserReportAccountStatementPage({ db, formatMinor
     else if (topFilter === 'all') limitClause = 'LIMIT 1000';
 
     const conditions = [];
-    if (fromDate) conditions.push(`created_at >= '${fromDate} 00:00:00+05:30'::timestamptz`);
-    if (toDate) conditions.push(`created_at <= '${toDate} 23:59:59.999+05:30'::timestamptz`);
+    const values = [user.id];
+    if (fromDate) {
+      values.push(`${fromDate} 00:00:00+05:30`);
+      conditions.push(`created_at >= $${values.length}::timestamptz`);
+    }
+    if (toDate) {
+      values.push(`${toDate} 23:59:59.999+05:30`);
+      conditions.push(`created_at <= $${values.length}::timestamptz`);
+    }
     const whereFiltered = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
     const query = `
@@ -68,7 +78,7 @@ module.exports = function createUserReportAccountStatementPage({ db, formatMinor
       ${limitClause}
     `;
 
-    const result = await db.query(query, [user.id]);
+    const result = await db.query(query, values);
 
     let totalDebitMinor = 0n;
     let totalCreditMinor = 0n;

@@ -30,8 +30,10 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits, decrypt
     const defaultLast = (type === 'buyer-commission' || type === 'seller-commission')
       ? (() => { const my = getIstMonthYear().split('-'); return { year: my[0], month: my[1] }; })()
       : getLastMonthYear();
-    const selectedYear = String(searchParams.get('year') || defaultLast.year).trim();
-    const selectedMonth = String(searchParams.get('month') || defaultLast.month).trim().padStart(2, '0');
+    const rawYear = String(searchParams.get('year') || '').trim();
+    const rawMonth = String(searchParams.get('month') || '').trim().padStart(2, '0');
+    const selectedYear = /^\d{4}$/.test(rawYear) ? rawYear : String(defaultLast.year);
+    const selectedMonth = /^(0[1-9]|1[0-2])$/.test(rawMonth) ? rawMonth : String(defaultLast.month).padStart(2, '0');
     const selectedMonthYear = `${selectedYear}-${selectedMonth}`;
     const statusFilter = String(searchParams.get('status') || 'all').trim().toLowerCase();
     const walletMode = await getWalletMode(db).catch(() => 'single');
@@ -67,7 +69,7 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits, decrypt
       const invoiceRes = await db.query(
         `SELECT inv.id, inv.user_id, inv.month_year, inv.topup_amount_minor,
                 inv.taxable_amount_minor, inv.cgst_amount_minor, inv.sgst_amount_minor, inv.igst_amount_minor,
-                inv.status, inv.created_at, inv.updated_at,
+                inv.status, inv.approved_at, inv.created_at, inv.updated_at,
                 u.name AS user_name, u.username, u.business_name, u.state AS user_state, u.address,
                 COALESCE(u.gst_number, k.gst_number, '-') AS gst_number
          FROM buyer_gst_invoices inv
@@ -377,6 +379,19 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits, decrypt
     // 2. SELLER GST INVOICE
     // ==========================================
     if (type === 'seller-gst' || type === 'seller') {
+      const sellerConds = ['inv.user_id = $1'];
+      const sellerVals = [user.id];
+      if (statusFilter === 'pending') {
+        sellerConds.push("inv.status = 'pending'");
+      } else if (statusFilter === 'waiting_for_approval') {
+        sellerConds.push("inv.status IN ('waiting_for_approval', 'uploaded')");
+      } else if (statusFilter === 'approved') {
+        sellerConds.push("inv.status IN ('approved', 'verified')");
+      }
+      if (searchParams.has('year') || searchParams.has('month')) {
+        sellerVals.push(selectedMonthYear);
+        sellerConds.push(`inv.month_year = $${sellerVals.length}`);
+      }
       const sellerRes = await db.query(
         `SELECT inv.id, inv.user_id, inv.month_year, inv.gst_type, inv.redeem_amount_minor,
                 inv.commission_percent, inv.commission_amount_minor, inv.tds_amount_minor,
@@ -388,9 +403,9 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits, decrypt
          FROM seller_gst_invoices inv
          JOIN users u ON u.id = inv.user_id
          LEFT JOIN user_kyc k ON k.user_id = u.id
-         WHERE inv.user_id = $1
+         WHERE ${sellerConds.join(' AND ')}
          ORDER BY inv.month_year DESC`,
-        [user.id],
+        sellerVals,
       );
 
       const sellerRowsHtml = sellerRes.rows.map((row) => {
@@ -673,10 +688,17 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits, decrypt
 
         btnSubmit.disabled = true;
         btnSubmit.innerHTML = '<i class="fa fa-spinner fa-spin mr-1"></i> Uploading...';
+        let succeeded = false;
 
         const reader = new FileReader();
+        reader.onerror = function() {
+          modalError.textContent = 'Failed to read selected file. Please try again.';
+          modalError.style.display = 'block';
+          btnSubmit.disabled = false;
+          btnSubmit.innerHTML = '<i class="fa fa-upload mr-1"></i> Upload Invoice';
+        };
         reader.onload = async function() {
-          const base64Data = reader.result.split(',')[1];
+          const base64Data = String(reader.result || '').split(',')[1] || '';
           try {
             const res = await fetch('/api/user/invoices/upload', {
               method: 'POST',
@@ -692,6 +714,7 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits, decrypt
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || data.message || 'Upload failed.');
 
+            succeeded = true;
             $('#uploadInvoiceModal').modal('hide');
             topAlert.textContent = '✓ Seller GST Invoice uploaded successfully! Status changed to Waiting for Approval.';
             topAlert.style.display = 'block';
@@ -700,8 +723,10 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits, decrypt
             modalError.textContent = err.message;
             modalError.style.display = 'block';
           } finally {
-            btnSubmit.disabled = false;
-            btnSubmit.innerHTML = '<i class="fa fa-upload mr-1"></i> Upload Invoice';
+            if (!succeeded) {
+              btnSubmit.disabled = false;
+              btnSubmit.innerHTML = '<i class="fa fa-upload mr-1"></i> Upload Invoice';
+            }
           }
         };
         reader.readAsDataURL(file);
@@ -776,15 +801,20 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits, decrypt
               : '<span class="badge badge-warning text-dark px-2 py-1"><i class="fa fa-upload mr-1"></i> Upload Required</span>');
           const heldMinor = BigInt(r.active_gst_hold_minor || 0);
           let actHtml = '';
-          if (st === 'approved') {
+          if (st === 'approved' && heldMinor > 0n) {
+            actHtml = `
+              <a href="/api/user/commission-invoices/download?month=${escapeHtml(r.month_year)}" target="_blank" class="btn btn-xs btn-outline-success font-weight-bold mr-1"><i class="fa fa-file-pdf-o mr-1"></i> View</a>
+              <button type="button" class="btn btn-xs btn-warning text-dark font-weight-bold btn-open-buyer-comm-upload" data-month="${escapeHtml(r.month_year)}" data-amount="₹${formatMinorUnits(r.commission_amount_minor || 0)}" data-gst="₹${formatMinorUnits(heldMinor)}"><i class="fa fa-refresh mr-1"></i> Update Invoice (₹${formatMinorUnits(heldMinor)} Held)</button>
+            `;
+          } else if (st === 'approved') {
             actHtml = `<a href="/api/user/commission-invoices/download?month=${escapeHtml(r.month_year)}" target="_blank" class="btn btn-xs btn-outline-success font-weight-bold"><i class="fa fa-file-pdf-o mr-1"></i> View Invoice</a>`;
           } else if (st === 'waiting_for_approval') {
             actHtml = `
               <a href="/api/user/commission-invoices/download?month=${escapeHtml(r.month_year)}" target="_blank" class="btn btn-xs btn-outline-primary mr-1 font-weight-bold"><i class="fa fa-eye mr-1"></i> View</a>
-              <button type="button" class="btn btn-xs btn-outline-secondary font-weight-bold btn-open-buyer-comm-upload" data-month="${escapeHtml(r.month_year)}" data-amount="₹${formatMinorUnits(r.commission_amount_minor || 0)}" data-gst="₹${formatMinorUnits(r.total_gst_minor || 0)}"><i class="fa fa-refresh mr-1"></i> Re-Upload</button>
+              <button type="button" class="btn btn-xs btn-outline-secondary font-weight-bold btn-open-buyer-comm-upload" data-month="${escapeHtml(r.month_year)}" data-amount="₹${formatMinorUnits(r.commission_amount_minor || 0)}" data-gst="₹${formatMinorUnits(heldMinor > 0n ? heldMinor : (r.total_gst_minor || 0))}"><i class="fa fa-refresh mr-1"></i> Re-Upload</button>
             `;
           } else {
-            actHtml = `<button type="button" class="btn btn-xs btn-primary font-weight-bold btn-open-buyer-comm-upload" data-month="${escapeHtml(r.month_year)}" data-amount="₹${formatMinorUnits(r.commission_amount_minor || 0)}" data-gst="₹${formatMinorUnits(r.total_gst_minor || 0)}"><i class="fa fa-upload mr-1"></i> Upload Invoice</button>`;
+            actHtml = `<button type="button" class="btn btn-xs btn-primary font-weight-bold btn-open-buyer-comm-upload" data-month="${escapeHtml(r.month_year)}" data-amount="₹${formatMinorUnits(r.commission_amount_minor || 0)}" data-gst="₹${formatMinorUnits(heldMinor > 0n ? heldMinor : (r.total_gst_minor || 0))}"><i class="fa fa-upload mr-1"></i> Upload Invoice</button>`;
           }
           return `
             <tr>
@@ -809,7 +839,7 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits, decrypt
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${title} - Exchange</title>
+  <title>${escapeHtml(title)} - Exchange</title>
   <link rel="stylesheet" href="/assets/plugins/bootstrap/css/bootstrap.css">
   <link rel="stylesheet" href="/assets/css/style.css">
   <link rel="stylesheet" href="/assets/css/dark.css">
@@ -830,7 +860,7 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits, decrypt
 
         <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
           <div>
-            <h4 class="page-title mb-1 text-dark font-weight-bold"><i class="fa fa-percent mr-2 text-primary"></i> ${title} ${userGstType ? `<span class="badge badge-primary ml-1">${escapeHtml(userGstType)}</span>` : ''}</h4>
+            <h4 class="page-title mb-1 text-dark font-weight-bold"><i class="fa fa-percent mr-2 text-primary"></i> ${escapeHtml(title)} ${userGstType ? `<span class="badge badge-primary ml-1">${escapeHtml(userGstType)}</span>` : ''}</h4>
             <div class="small text-muted">Monthly commission statement${isBuyer && userGstType === 'P2A' ? ' &amp; Commission Invoice upload to release P2A GST Lean Wallet hold' : ''}</div>
           </div>
           <form method="GET" action="/invoice/${type}-invoice" class="form-inline">
@@ -1000,9 +1030,15 @@ module.exports = function createUserInvoicePages({ db, formatMinorUnits, decrypt
         submitBtn.disabled = true;
         submitBtn.innerHTML = '<i class="fa fa-spinner fa-spin mr-1"></i> Uploading...';
         const reader = new FileReader();
+        reader.onerror = function() {
+          errEl.textContent = 'Failed to read selected file. Please try again.';
+          errEl.style.display = 'block';
+          submitBtn.disabled = false;
+          submitBtn.innerHTML = '<i class="fa fa-upload mr-1"></i> Upload Commission Invoice';
+        };
         reader.onload = async function() {
           try {
-            const base64Data = reader.result.split(',')[1];
+            const base64Data = String(reader.result || '').split(',')[1] || '';
             const res = await fetch('/api/user/commission-invoices/upload', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },

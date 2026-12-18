@@ -440,12 +440,18 @@ module.exports = function createAdminKycListPage({ db, decryptMobile }) {
         return;
       }
 
+      const safeSrc = String(src || '');
+      if (!/^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(safeSrc)) {
+        alert('Invalid or unsupported image document format.');
+        return;
+      }
+
       document.getElementById('adminDocTitle').textContent = title;
       document.getElementById('adminDocUser').textContent = 'User: ' + rec.userName;
       const img = document.getElementById('adminDocImage');
-      img.src = src;
+      img.src = safeSrc;
       const dlBtn = document.getElementById('adminDocDownloadBtn');
-      if (dlBtn) dlBtn.href = src;
+      if (dlBtn) dlBtn.href = safeSrc;
 
       $('#adminDocModal').modal('show');
     };
@@ -550,7 +556,14 @@ module.exports = function createAdminKycListPage({ db, decryptMobile }) {
 </body>
 </html>`;
 
-    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
+    });
     response.end(await addPanelChrome(html, { role: 'admin', userId: admin.id, db, currentPath: '/admin/users/pending-kyc' }));
   }
 

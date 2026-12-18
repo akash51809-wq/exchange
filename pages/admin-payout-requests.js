@@ -26,8 +26,15 @@ module.exports = function createAdminPayoutRequestsPage({ db, formatMinorUnits }
 
   async function sendAdminPayoutRequestsPage(admin, response, searchParams) {
     const statusFilter = String(searchParams.get('status') || 'pending').trim().toLowerCase();
-    const fromDate = String(searchParams.get('fromDate') || '').trim();
-    const toDate = String(searchParams.get('toDate') || '').trim();
+    const rawFromDate = String(searchParams.get('fromDate') || '').trim();
+    const rawToDate = String(searchParams.get('toDate') || '').trim();
+    const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(rawFromDate) ? rawFromDate : '';
+    const toDate = /^\d{4}-\d{2}-\d{2}$/.test(rawToDate) ? rawToDate : '';
+
+    const pendingCountRes = await db.query(
+      `SELECT COUNT(*)::int AS cnt FROM payout_requests WHERE status = 'pending'`
+    );
+    const actualPendingCount = Number(pendingCountRes.rows[0]?.cnt || 0);
 
     const conditions = [];
     const values = [];
@@ -177,7 +184,7 @@ module.exports = function createAdminPayoutRequestsPage({ db, formatMinorUnits }
             <input type="date" name="fromDate" value="${escapeHtml(fromDate)}" class="form-control form-control-sm mr-1">
             <input type="date" name="toDate" value="${escapeHtml(toDate)}" class="form-control form-control-sm mr-1">
             <select name="status" class="form-control form-control-sm mr-1" onchange="this.form.submit()">
-              <option value="pending"${statusFilter === 'pending' ? ' selected' : ''}>Pending (${result.rowCount})</option>
+              <option value="pending"${statusFilter === 'pending' ? ' selected' : ''}>Pending (${actualPendingCount})</option>
               <option value="success"${statusFilter === 'success' ? ' selected' : ''}>Success</option>
               <option value="rejected"${statusFilter === 'rejected' ? ' selected' : ''}>Rejected</option>
               <option value=""${statusFilter === '' ? ' selected' : ''}>All</option>
@@ -330,6 +337,7 @@ module.exports = function createAdminPayoutRequestsPage({ db, formatMinorUnits }
 
         btnConfirm.disabled = true;
         btnConfirm.innerHTML = '<i class="fa fa-spinner fa-spin mr-1"></i> Processing...';
+        let succeeded = false;
 
         try {
           const res = await fetch('/api/admin/payment/payouts/process', {
@@ -341,6 +349,7 @@ module.exports = function createAdminPayoutRequestsPage({ db, formatMinorUnits }
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || data.message || 'Operation failed');
 
+          succeeded = true;
           modal.modal('hide');
           topAlert.textContent = '✓ Payout request updated successfully! ' + (action === 'reject' ? 'Amount refunded to user wallet.' : 'Marked as success.');
           topAlert.style.display = 'block';
@@ -349,8 +358,10 @@ module.exports = function createAdminPayoutRequestsPage({ db, formatMinorUnits }
           modalError.textContent = err.message;
           modalError.style.display = 'block';
         } finally {
-          btnConfirm.disabled = false;
-          btnConfirm.innerHTML = '<i class="fa fa-check mr-1"></i> Confirm Update';
+          if (!succeeded) {
+            btnConfirm.disabled = false;
+            btnConfirm.innerHTML = '<i class="fa fa-check mr-1"></i> Confirm Update';
+          }
         }
       });
     }

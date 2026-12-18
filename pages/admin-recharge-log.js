@@ -132,7 +132,11 @@ module.exports = function createAdminRechargeLogPage({
       const opeId = row.provider_reference || '-';
       const amtFormatted = (Number(row.amount_minor || 0) / 100).toFixed(2);
 
-      const sanitize = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+      const sanitize = (val) => {
+        let s = String(val ?? '');
+        if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+        return `"${s.replace(/"/g, '""')}"`;
+      };
 
       return [
         sanitize('RCH-' + row.id.slice(0, 8).toUpperCase()),
@@ -161,6 +165,7 @@ module.exports = function createAdminRechargeLogPage({
       'content-type': 'text/csv; charset=utf-8',
       'content-disposition': `attachment; filename="recharge-log-${getTodayString()}.csv"`,
       'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
     });
     response.end('\uFEFF' + csvHeader + csvRows);
   }
@@ -170,15 +175,18 @@ module.exports = function createAdminRechargeLogPage({
    */
   async function sendAdminRechargeLogPage(admin, response, searchParams) {
     const directRechargeId = String(searchParams.get('rechargeId') || searchParams.get('orderId') || searchParams.get('id') || '').trim();
+    const rawFromDate = String(searchParams.get('fromDate') || '').trim();
+    const rawToDate = String(searchParams.get('toDate') || '').trim();
+    const rawLimit = parseInt(searchParams.get('limit') || '150', 10);
     const filters = {
-      fromDate: String(searchParams.get('fromDate') || '').trim(),
-      toDate: String(searchParams.get('toDate') || '').trim(),
+      fromDate: /^\d{4}-\d{2}-\d{2}$/.test(rawFromDate) ? rawFromDate : '',
+      toDate: /^\d{4}-\d{2}-\d{2}$/.test(rawToDate) ? rawToDate : '',
       status: String(searchParams.get('status') || '').trim().toLowerCase(),
       operatorId: String(searchParams.get('operatorId') || '').trim(),
       rehitOnly: String(searchParams.get('rehitOnly') || 'all').trim().toLowerCase(), // all, rehit, single
       disputeOnly: String(searchParams.get('disputeOnly') || 'all').trim().toLowerCase(), // all, yes, no
       search: (directRechargeId || String(searchParams.get('search') || '')).trim().slice(0, 80),
-      limit: Math.min(Math.max(parseInt(searchParams.get('limit') || '150', 10), 10), 1000),
+      limit: Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 10), 1000) : 150,
     };
 
     // 1. Fetch Operators for filter
@@ -936,6 +944,12 @@ module.exports = function createAdminRechargeLogPage({
       document.getElementById('logFilterForm').submit();
     }
 
+    function escHtml(v) {
+      return String(v ?? '').replace(/[&<>"']/g, function(ch) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+      });
+    }
+
     $(document).on('click', '.btn-view-trace', function() {
       const traceStr = $(this).attr('data-trace');
       let t = {};
@@ -963,20 +977,20 @@ module.exports = function createAdminRechargeLogPage({
         const isWinner = (i === attempts.length - 1) && (t.status === 'SUCCESSFUL' || t.status === 'PENDING');
         attHtml += '<div class="border rounded p-3 mb-2 ' + (isWinner ? 'bg-white border-success' : 'bg-light') + '">';
         attHtml += '<div class="d-flex justify-content-between align-items-center mb-1">';
-        attHtml += '<div><span class="badge ' + (isWinner ? 'badge-success' : 'badge-secondary') + ' mr-2">Attempt #' + (att.attempt || (i + 1)) + '</span>';
-        attHtml += '<strong class="text-dark">' + (att.seller_name || rout.winner_seller || 'Seller API') + '</strong></div>';
-        attHtml += '<span class="badge badge-light border">' + (att.latency_ms ? (att.latency_ms + 'ms') : '-') + '</span>';
+        attHtml += '<div><span class="badge ' + (isWinner ? 'badge-success' : 'badge-secondary') + ' mr-2">Attempt #' + escHtml(att.attempt || (i + 1)) + '</span>';
+        attHtml += '<strong class="text-dark">' + escHtml(att.seller_name || rout.winner_seller || 'Seller API') + '</strong></div>';
+        attHtml += '<span class="badge badge-light border">' + escHtml(att.latency_ms ? (att.latency_ms + 'ms') : '-') + '</span>';
         attHtml += '</div>';
 
         attHtml += '<div class="row small mt-2">';
-        attHtml += '<div class="col-md-6"><strong>Target Outbound URL:</strong> <code style="word-break:break-all;">' + (att.target_url || '-') + '</code></div>';
-        attHtml += '<div class="col-md-3"><strong>Status:</strong> <span class="badge ' + (att.status === 'SUCCESS' ? 'badge-success' : (att.status === 'PENDING' ? 'badge-warning' : 'badge-danger')) + '">' + (att.status || '-') + '</span></div>';
-        attHtml += '<div class="col-md-3"><strong>Operator Txn (Ope ID):</strong> <code class="text-primary">' + (att.operator_txnid || rout.opt_id || '-') + '</code></div>';
+        attHtml += '<div class="col-md-6"><strong>Target Outbound URL:</strong> <code style="word-break:break-all;">' + escHtml(att.target_url || '-') + '</code></div>';
+        attHtml += '<div class="col-md-3"><strong>Status:</strong> <span class="badge ' + (att.status === 'SUCCESS' ? 'badge-success' : (att.status === 'PENDING' ? 'badge-warning' : 'badge-danger')) + '">' + escHtml(att.status || '-') + '</span></div>';
+        attHtml += '<div class="col-md-3"><strong>Operator Txn (Ope ID):</strong> <code class="text-primary">' + escHtml(att.operator_txnid || rout.opt_id || '-') + '</code></div>';
         attHtml += '</div>';
 
         if (att.raw_response) {
           attHtml += '<div class="mt-2"><span class="small font-weight-bold text-muted">Supplier Raw Response Payload:</span>';
-          attHtml += '<pre class="json-code-box" style="max-height:120px;">' + (typeof att.raw_response === 'object' ? JSON.stringify(att.raw_response, null, 2) : att.raw_response) + '</pre></div>';
+          attHtml += '<pre class="json-code-box" style="max-height:120px;">' + escHtml(typeof att.raw_response === 'object' ? JSON.stringify(att.raw_response, null, 2) : att.raw_response) + '</pre></div>';
         }
         attHtml += '</div>';
       });
@@ -985,7 +999,7 @@ module.exports = function createAdminRechargeLogPage({
       // Step 4: Outgoing
       const outg = t.outgoing || {};
       $('#traceOutgoingTime').text(outg.generated_at || t.updated_at_ist);
-      $('#traceOutgoingHttpCode').text(outg.http_status + ' OK');
+      $('#traceOutgoingHttpCode').text((outg.http_status || 200) + ' OK');
       $('#traceDurationSec').text(t.duration_sec || '1.0s');
       $('#traceOutgoingPayload').text(JSON.stringify(outg.payload || {}, null, 2));
 
@@ -993,12 +1007,12 @@ module.exports = function createAdminRechargeLogPage({
       const disp = t.dispute || {};
       if (disp.has_dispute) {
         $('#traceDisputeStep').show();
-        $('#traceDisputeStatusBadge').text(disp.status.toUpperCase()).removeClass().addClass('badge ' + (disp.status === 'accepted' ? 'badge-success' : 'badge-warning'));
+        $('#traceDisputeStatusBadge').text((disp.status || '').toUpperCase()).removeClass().addClass('badge ' + (disp.status === 'accepted' ? 'badge-success' : 'badge-warning'));
         let dHtml = '<div class="row small">';
-        dHtml += '<div class="col-md-4"><strong>Dispute Ticket:</strong> <code class="text-danger">' + disp.code + '</code></div>';
-        dHtml += '<div class="col-md-8"><strong>Reason:</strong> ' + (disp.reason || '-') + '</div>';
+        dHtml += '<div class="col-md-4"><strong>Dispute Ticket:</strong> <code class="text-danger">' + escHtml(disp.code || '-') + '</code></div>';
+        dHtml += '<div class="col-md-8"><strong>Reason:</strong> ' + escHtml(disp.reason || '-') + '</div>';
         if (disp.resolution_note) {
-          dHtml += '<div class="col-12 mt-1"><strong>Resolution Note:</strong> ' + disp.resolution_note + '</div>';
+          dHtml += '<div class="col-12 mt-1"><strong>Resolution Note:</strong> ' + escHtml(disp.resolution_note) + '</div>';
         }
         dHtml += '</div>';
         $('#traceDisputeDetails').html(dHtml);
@@ -1030,6 +1044,10 @@ module.exports = function createAdminRechargeLogPage({
     response.writeHead(200, {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store, no-cache, must-revalidate',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
     });
     response.end(finalHtml);
   }

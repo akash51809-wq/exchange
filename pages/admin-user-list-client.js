@@ -377,6 +377,18 @@
     }
   }
 
+  document.querySelectorAll('[data-switch-user]').forEach((button) => button.addEventListener('click', () => {
+    const uid = button.dataset.switchUser;
+    if (!uid) return;
+    const f = document.createElement('form');
+    f.method = 'POST';
+    f.action = `/admin/users/${uid}/switch`;
+    f.target = '_blank';
+    document.body.appendChild(f);
+    f.submit();
+    f.remove();
+  }));
+
   document.querySelectorAll('[data-configure]').forEach((button) => button.addEventListener('click', () => {
     const user = JSON.parse(button.dataset.configure);
     loadAndRenderConfigure(user, 'tab-api');

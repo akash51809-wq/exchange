@@ -37,8 +37,10 @@ module.exports = function createAdminAllBuyerMarginPage({ db, formatMinorUnits, 
   }
 
   function buildConditions(params) {
-    const fromDate = String(params.get('fromDate') || '').trim();
-    const toDate = String(params.get('toDate') || '').trim();
+    const rawFromDate = String(params.get('fromDate') || '').trim();
+    const rawToDate = String(params.get('toDate') || '').trim();
+    const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(rawFromDate) ? rawFromDate : '';
+    const toDate = /^\d{4}-\d{2}-\d{2}$/.test(rawToDate) ? rawToDate : '';
     const buyer = String(params.get('buyer') || params.get('user') || '').trim();
     const operatorId = String(params.get('operatorId') || '').trim();
     const circle = String(params.get('circle') || '').trim();
