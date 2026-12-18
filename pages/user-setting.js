@@ -5,7 +5,7 @@ const { renderUserNavigation } = require('../config/user-panel-menu');
 const { addPanelChrome } = require('../lib/panel-chrome');
 const { getWalletMode } = require('../lib/wallet-helper');
 
-module.exports = function createUserSettingPage({ db, readJson, checkSameOrigin, sendJson, httpError }) {
+module.exports = function createUserSettingPage({ db, readJson, checkSameOrigin, sendJson, httpError, invalidateUserSessionsFromCache }) {
 
   async function sendUserSettingPage(user, response) {
     const walletMode = await getWalletMode(db).catch(() => 'single');
@@ -281,6 +281,9 @@ module.exports = function createUserSettingPage({ db, readJson, checkSameOrigin,
         [user.id, gstType],
       );
       await client.query('COMMIT');
+      if (typeof invalidateUserSessionsFromCache === 'function') {
+        invalidateUserSessionsFromCache(user.id);
+      }
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
       throw err;

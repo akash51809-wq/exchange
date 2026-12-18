@@ -44,18 +44,23 @@ module.exports = function createAdminLeanWalletPage({ db, formatMinorUnits, read
     );
 
     const rows = [];
-    const filterRows = (list) => list.filter((r) => {
-      if (statusFilter !== 'all' && String(r.status || '').toLowerCase() !== statusFilter) return false;
-      if (typeFilter !== 'all' && String(r.hold_type || '').toLowerCase() !== typeFilter) return false;
-      if (search) {
-        const s = search.toLowerCase();
-        const hit = String(r.username || '').toLowerCase().includes(s)
-          || String(r.user_name || '').toLowerCase().includes(s)
-          || String(r.month_year || '').toLowerCase().includes(s);
-        if (!hit) return false;
-      }
-      return true;
-    });
+    // Push filters into SQL WHERE clauses so LIMIT 500 does not truncate older filtered records
+    const hConds = ['l.amount_minor > 0'];
+    const hVals = [];
+    const hAdd = (v) => { hVals.push(v); return `$${hVals.length}`; };
+    if (statusFilter !== 'all' && ['active', 'released', 'deducted'].includes(statusFilter)) {
+      hConds.push(`l.status = ${hAdd(statusFilter)}`);
+    }
+    if (typeFilter !== 'all' && ['p2a_seller_gst', 'p2a_buyer_gst', 'admin_hold'].includes(typeFilter)) {
+      hConds.push(`l.hold_type = ${hAdd(typeFilter)}`);
+    } else if (typeFilter === 'dispute' || typeFilter === 'refund_penalty') {
+      hConds.push('FALSE');
+    }
+    if (search) {
+      const sPat = hAdd(`%${search}%`);
+      hConds.push(`(u.username ILIKE ${sPat} OR u.name ILIKE ${sPat} OR COALESCE(l.month_year, '') ILIKE ${sPat})`);
+    }
+    const hWhere = hConds.length ? `WHERE ${hConds.join(' AND ')}` : '';
 
     try {
       const r1 = await db.query(
@@ -66,11 +71,30 @@ module.exports = function createAdminLeanWalletPage({ db, formatMinorUnits, read
                 'lean_wallet_holds' AS source_table
          FROM lean_wallet_holds l
          JOIN users u ON u.id = l.user_id
+         ${hWhere}
          ORDER BY l.created_at DESC
-         LIMIT 500`
+         LIMIT 500`,
+        hVals
       );
       rows.push(...r1.rows);
     } catch (_) {}
+
+    const sConds = [];
+    const sVals = [];
+    const sAdd = (v) => { sVals.push(v); return `$${sVals.length}`; };
+    if (statusFilter !== 'all' && ['active', 'released', 'deducted'].includes(statusFilter)) {
+      sConds.push(`l.status = ${sAdd(statusFilter)}`);
+    }
+    if (typeFilter === 'dispute' || typeFilter === 'refund_penalty') {
+      sConds.push(`l.lien_type = ${sAdd(typeFilter)}`);
+    } else if (typeFilter !== 'all') {
+      sConds.push('FALSE');
+    }
+    if (search) {
+      const sPat = sAdd(`%${search}%`);
+      sConds.push(`(u.username ILIKE ${sPat} OR u.name ILIKE ${sPat})`);
+    }
+    const sWhere = sConds.length ? `WHERE ${sConds.join(' AND ')}` : '';
 
     try {
       const r2 = await db.query(
@@ -84,26 +108,36 @@ module.exports = function createAdminLeanWalletPage({ db, formatMinorUnits, read
                 'seller_wallet_liens' AS source_table
          FROM seller_wallet_liens l
          JOIN users u ON u.id = l.seller_user_id
+         ${sWhere}
          ORDER BY l.created_at DESC
-         LIMIT 500`
+         LIMIT 500`,
+        sVals
       );
       rows.push(...r2.rows);
     } catch (_) {}
 
     rows.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-    const filtered = filterRows(rows);
+    const filtered = rows;
 
     let activeTotalMinor = 0n;
     let activeGstMinor = 0n;
     let activeDisputeMinor = 0n;
-    for (const r of rows) {
-      if (r.status === 'active') {
-        const amt = BigInt(r.amount_minor || 0);
-        activeTotalMinor += amt;
-        if (r.hold_type === 'p2a_seller_gst' || r.hold_type === 'p2a_buyer_gst') activeGstMinor += amt;
-        if (r.hold_type === 'dispute' || r.hold_type === 'refund_penalty') activeDisputeMinor += amt;
-      }
-    }
+    try {
+      const [hSum, sSum] = await Promise.all([
+        db.query(
+          `SELECT COALESCE(SUM(amount_minor), 0) AS total_active,
+                  COALESCE(SUM(amount_minor) FILTER (WHERE hold_type IN ('p2a_seller_gst', 'p2a_buyer_gst')), 0) AS gst_active
+           FROM lean_wallet_holds WHERE status = 'active'`
+        ),
+        db.query(
+          `SELECT COALESCE(SUM(amount_minor), 0) AS dispute_active
+           FROM seller_wallet_liens WHERE status = 'active'`
+        ),
+      ]);
+      activeGstMinor = BigInt(hSum.rows[0]?.gst_active || 0);
+      activeDisputeMinor = BigInt(sSum.rows[0]?.dispute_active || 0);
+      activeTotalMinor = BigInt(hSum.rows[0]?.total_active || 0) + activeDisputeMinor;
+    } catch (_) {}
 
     const userOptions = usersRes.rows.map((u) =>
       `<option value="${u.id}">${escapeHtml(u.name || u.username)} (@${escapeHtml(u.username)})${u.gst_type ? ` [${u.gst_type}]` : ''}</option>`
@@ -313,7 +347,9 @@ module.exports = function createAdminLeanWalletPage({ db, formatMinorUnits, read
   document.querySelectorAll('.btn-release-hold').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!window.confirm('Release held amount ₹' + btn.dataset.amount + ' from user Lean Wallet?')) return;
-      const reason = window.prompt('Release note / reason (optional):', 'Manually released by Admin (GST Input Credit / Verified)') || 'Manually released by Admin';
+      const reasonInput = window.prompt('Release note / reason (optional):', 'Manually released by Admin (GST Input Credit / Verified)');
+      if (reasonInput === null) return;
+      const reason = reasonInput.trim() || 'Manually released by Admin';
       btn.disabled = true;
       try {
         const res = await fetch('/api/admin/lean-wallet/release', {
@@ -358,15 +394,28 @@ module.exports = function createAdminLeanWalletPage({ db, formatMinorUnits, read
     const input = await readJson(request);
     const userId = String(input.userId || '').trim();
     const walletScope = String(input.walletScope || 'seller').trim().toLowerCase();
-    const amountNum = Number(input.amount);
-    const reason = String(input.reason || 'Manual hold by Admin').trim();
-    if (!userId) throw httpError('User ID is required.', 400);
-    if (!Number.isFinite(amountNum) || amountNum <= 0) throw httpError('Enter a valid positive amount.', 400);
-    const amountMinor = BigInt(Math.round(amountNum * 100));
+    const amtStr = String(input.amount ?? '').trim();
+    const reason = String(input.reason || 'Manual hold by Admin').trim().slice(0, 255);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)) {
+      throw httpError('Valid User ID is required.', 400);
+    }
+    if (!['seller', 'buyer', 'general'].includes(walletScope)) {
+      throw httpError('Invalid wallet scope. Must be seller, buyer, or general.', 400);
+    }
+    if (!/^\d+(\.\d{1,2})?$/.test(amtStr)) {
+      throw httpError('Enter a valid positive amount (max 2 decimal places).', 400);
+    }
+    const [wPart, fPart = ''] = amtStr.split('.');
+    const amountMinor = (BigInt(wPart) * 100n) + BigInt(fPart.padEnd(2, '0'));
+    if (amountMinor <= 0n || amountMinor > 1000000000n) {
+      throw httpError('Hold amount must be between ₹0.01 and ₹1,00,00,000.00.', 400);
+    }
 
     const client = await db.connect();
     try {
       await client.query('BEGIN');
+      const uChk = await client.query("SELECT id FROM users WHERE id = $1 AND role = 'user' AND deleted_at IS NULL", [userId]);
+      if (!uChk.rowCount) throw httpError('Active user not found.', 404);
       await client.query("INSERT INTO wallets (user_id, currency) VALUES ($1, 'INR') ON CONFLICT (user_id, currency) DO NOTHING", [userId]);
       const res = await createAdminLeanHold(client, { userId, walletScope, amountMinor, reason, adminId: admin.id });
       await client.query('COMMIT');
@@ -385,8 +434,13 @@ module.exports = function createAdminLeanWalletPage({ db, formatMinorUnits, read
     const input = await readJson(request);
     const holdId = String(input.id || '').trim();
     const sourceTable = String(input.sourceTable || 'lean_wallet_holds').trim();
-    const reason = String(input.reason || 'Manually released by Admin').trim();
-    if (!holdId) throw httpError('Hold ID is required.', 400);
+    const reason = String(input.reason || 'Manually released by Admin').trim().slice(0, 255);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(holdId)) {
+      throw httpError('Valid Hold ID is required.', 400);
+    }
+    if (!['lean_wallet_holds', 'seller_wallet_liens'].includes(sourceTable)) {
+      throw httpError('Invalid hold source table.', 400);
+    }
 
     const client = await db.connect();
     try {

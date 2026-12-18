@@ -49,9 +49,13 @@ module.exports = function createAdminBuyerDaybookPage({
 
   async function sendAdminBuyerDaybookPage(admin, response, searchParams) {
     const today = getTodayString();
-    const fromDate = String(searchParams.get('fromDate') || searchParams.get('date') || today).trim();
-    const toDate = String(searchParams.get('toDate') || fromDate || today).trim();
-    const selectedUserId = String(searchParams.get('userId') || 'all').trim();
+    const rawFrom = String(searchParams.get('fromDate') || searchParams.get('date') || today).trim();
+    const rawTo = String(searchParams.get('toDate') || rawFrom || today).trim();
+    const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(rawFrom) ? rawFrom : today;
+    const toDate = /^\d{4}-\d{2}-\d{2}$/.test(rawTo) ? rawTo : fromDate;
+    const rawUserId = String(searchParams.get('userId') || 'all').trim();
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const selectedUserId = (rawUserId !== 'all' && UUID_RE.test(rawUserId)) ? rawUserId : 'all';
     const isCsv = String(searchParams.get('format') || '').toLowerCase() === 'csv';
 
     // 1. Fetch buyer users for dropdown filter
@@ -63,12 +67,13 @@ module.exports = function createAdminBuyerDaybookPage({
     `);
     const buyerUsers = buyersRes.rows || [];
 
-    // 2. Build time range in IST
+    // 2. Build parameterized time range in IST
     const startTimestamp = `${fromDate} 00:00:00+05:30`;
     const endTimestamp = `${toDate} 23:59:59.999+05:30`;
 
-    const userWhereClause = (selectedUserId && selectedUserId !== 'all') ? 'AND user_id = $1' : '';
-    const userParams = (selectedUserId && selectedUserId !== 'all') ? [selectedUserId] : [];
+    const hasUser = selectedUserId !== 'all';
+    const openParams = hasUser ? [startTimestamp, selectedUserId] : [startTimestamp];
+    const rangeParams = hasUser ? [startTimestamp, endTimestamp, selectedUserId] : [startTimestamp, endTimestamp];
 
     // 3. Opening Balance calculation (cumulative balance before fromDate 00:00:00 IST)
     let openingBalanceMinor = 0n;
@@ -76,10 +81,10 @@ module.exports = function createAdminBuyerDaybookPage({
       const openSql = `
         SELECT COALESCE(SUM(CASE WHEN entry_type = 'debit' THEN -amount_minor ELSE amount_minor END), 0) AS opening_bal
         FROM wallet_entries
-        WHERE created_at < '${startTimestamp}'::timestamptz
-        ${userWhereClause}
+        WHERE created_at < $1::timestamptz
+        ${hasUser ? 'AND user_id = $2' : ''}
       `;
-      const openRes = await db.query(openSql, userParams);
+      const openRes = await db.query(openSql, openParams);
       openingBalanceMinor = BigInt(openRes.rows[0]?.opening_bal || 0);
     } catch (e) {
       console.warn('[Buyer Daybook] Error fetching opening balance:', e.message);
@@ -94,11 +99,11 @@ module.exports = function createAdminBuyerDaybookPage({
           COALESCE(SUM(amount_minor) FILTER (WHERE entry_type <> 'debit'), 0) AS credits,
           COALESCE(SUM(amount_minor) FILTER (WHERE entry_type = 'debit'), 0) AS debits
         FROM wallet_entries
-        WHERE created_at >= '${startTimestamp}'::timestamptz
-          AND created_at <= '${endTimestamp}'::timestamptz
-          ${userWhereClause}
+        WHERE created_at >= $1::timestamptz
+          AND created_at <= $2::timestamptz
+          ${hasUser ? 'AND user_id = $3' : ''}
       `;
-      const moveRes = await db.query(moveSql, userParams);
+      const moveRes = await db.query(moveSql, rangeParams);
       periodCreditMinor = BigInt(moveRes.rows[0]?.credits || 0);
       periodDebitMinor = BigInt(moveRes.rows[0]?.debits || 0);
     } catch (e) {
@@ -124,11 +129,11 @@ module.exports = function createAdminBuyerDaybookPage({
           COALESCE(SUM(cost_minor) FILTER (WHERE status = 'successful'), 0) AS cost_val,
           COALESCE(SUM(margin_minor) FILTER (WHERE status = 'successful'), 0) AS margin_val
         FROM recharge_orders
-        WHERE created_at >= '${startTimestamp}'::timestamptz
-          AND created_at <= '${endTimestamp}'::timestamptz
-          ${userWhereClause}
+        WHERE created_at >= $1::timestamptz
+          AND created_at <= $2::timestamptz
+          ${hasUser ? 'AND user_id = $3' : ''}
       `;
-      const purchRes = await db.query(purchSql, userParams);
+      const purchRes = await db.query(purchSql, rangeParams);
       const pRow = purchRes.rows[0] || {};
       totalPurchaseCount = parseInt(pRow.total_count, 10) || 0;
       successPurchaseCount = parseInt(pRow.success_count, 10) || 0;
@@ -153,11 +158,11 @@ module.exports = function createAdminBuyerDaybookPage({
           COUNT(*) AS redeem_cnt,
           COALESCE(SUM(amount_minor) FILTER (WHERE status = 'success' OR status = 'pending'), 0) AS redeem_val
         FROM payout_requests
-        WHERE created_at >= '${startTimestamp}'::timestamptz
-          AND created_at <= '${endTimestamp}'::timestamptz
-          ${userWhereClause}
+        WHERE created_at >= $1::timestamptz
+          AND created_at <= $2::timestamptz
+          ${hasUser ? 'AND user_id = $3' : ''}
       `;
-      const redRes = await db.query(redSql, userParams);
+      const redRes = await db.query(redSql, rangeParams);
       totalRedeemCount = parseInt(redRes.rows[0]?.redeem_cnt, 10) || 0;
       redeemAmountMinor = BigInt(redRes.rows[0]?.redeem_val || 0);
     } catch (e) {
@@ -181,13 +186,13 @@ module.exports = function createAdminBuyerDaybookPage({
           COALESCE(SUM(r.margin_minor) FILTER (WHERE r.status = 'successful'), 0) AS margin_val
         FROM recharge_orders r
         LEFT JOIN operator_definitions o ON o.id = r.operator_id
-        WHERE r.created_at >= '${startTimestamp}'::timestamptz
-          AND r.created_at <= '${endTimestamp}'::timestamptz
-          ${userWhereClause}
+        WHERE r.created_at >= $1::timestamptz
+          AND r.created_at <= $2::timestamptz
+          ${hasUser ? 'AND r.user_id = $3' : ''}
         GROUP BY COALESCE(o.operator_name, r.operator_name, r.operator_code, 'Unknown'), COALESCE(o.service_type, 'Prepaid')
         ORDER BY purchase_val DESC, total_txns DESC
       `;
-      const opRes = await db.query(opSql, userParams);
+      const opRes = await db.query(opSql, rangeParams);
       opBreakdownRows = opRes.rows || [];
     } catch (e) {
       console.warn('[Buyer Daybook] Error fetching operator breakdown:', e.message);
@@ -199,14 +204,20 @@ module.exports = function createAdminBuyerDaybookPage({
         'content-type': 'text/csv; charset=utf-8',
         'content-disposition': `attachment; filename="buyer_daybook_${fromDate}_to_${toDate}.csv"`,
         'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
       });
-      let csv = 'Operator Name,Service Type,Total Recharges,Success,Failed,Pending,Purchase Amount (INR),Cost (INR),Buyer Margin (INR),Margin (%)\n';
+      const csvCell = (v) => {
+        let s = String(v ?? '');
+        if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+        return `"${s.replace(/"/g, '""')}"`;
+      };
+      let csv = '\uFEFFOperator Name,Service Type,Total Recharges,Success,Failed,Pending,Purchase Amount (INR),Cost (INR),Buyer Margin (INR),Margin (%)\n';
       for (const op of opBreakdownRows) {
         const pVal = BigInt(op.purchase_val || 0);
         const mVal = BigInt(op.margin_val || 0);
         const cVal = BigInt(op.cost_val || 0);
         const pct = pVal > 0n ? (Number(mVal) / Number(pVal) * 100).toFixed(2) : '0.00';
-        csv += `"${op.op_name}","${op.service_type}",${op.total_txns},${op.success_txns},${op.failed_txns},${op.pending_txns},${(Number(pVal) / 100).toFixed(2)},${(Number(cVal) / 100).toFixed(2)},${(Number(mVal) / 100).toFixed(2)},${pct}%\n`;
+        csv += `${csvCell(op.op_name)},${csvCell(op.service_type)},${op.total_txns},${op.success_txns},${op.failed_txns},${op.pending_txns},${(Number(pVal) / 100).toFixed(2)},${(Number(cVal) / 100).toFixed(2)},${(Number(mVal) / 100).toFixed(2)},${pct}%\n`;
       }
       return response.end(csv);
     }
@@ -484,6 +495,10 @@ module.exports = function createAdminBuyerDaybookPage({
     response.writeHead(200, {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
     });
     response.end(framedHtml);
   }

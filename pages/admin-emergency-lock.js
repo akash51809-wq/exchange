@@ -130,6 +130,7 @@ module.exports = function createAdminEmergencyLockPage({
     const userSet = new Set(config.disabledApiUserIds.map((x) => x.toLowerCase()));
     const serviceSet = new Set(config.disabledServices.map((x) => x.toLowerCase()));
     const opSet = new Set(config.disabledOperatorIds.map((x) => x.toLowerCase()));
+    const opCodeSet = new Set((config.disabledOperatorCodes || []).map((x) => x.toLowerCase()));
     const providerSet = new Set(config.disabledProviderApiIds.map((x) => x.toLowerCase()));
 
     const userRowsHtml = options.users.map((u) => {
@@ -168,11 +169,11 @@ module.exports = function createAdminEmergencyLockPage({
     }).join('');
 
     const operatorRowsHtml = options.operators.map((op) => {
-      const checked = opSet.has(op.id.toLowerCase()) ? 'checked' : '';
+      const checked = (opSet.has(op.id.toLowerCase()) || (op.code && opCodeSet.has(op.code.toLowerCase()))) ? 'checked' : '';
       return `
         <tr class="filter-op-row" data-search="${escapeHtml(`${op.name} ${op.code} ${op.serviceType}`.toLowerCase())}">
           <td class="text-center" style="width:42px;">
-            <input type="checkbox" class="chk-lock-operator" value="${escapeHtml(op.id)}" ${checked}>
+            <input type="checkbox" class="chk-lock-operator" value="${escapeHtml(op.id)}" data-code="${escapeHtml(op.code)}" ${checked}>
           </td>
           <td><strong>${escapeHtml(op.name)}</strong></td>
           <td class="font-monospace small">${escapeHtml(op.code)}</td>
@@ -569,6 +570,7 @@ module.exports = function createAdminEmergencyLockPage({
         disabledApiKeys: (document.getElementById('disabledApiKeysText').value || '').split(/[\\r\\n,;]+/).map(s => s.trim()).filter(Boolean),
         disabledServices: Array.from(document.querySelectorAll('.chk-lock-service:checked')).map(cb => cb.value),
         disabledOperatorIds: Array.from(document.querySelectorAll('.chk-lock-operator:checked')).map(cb => cb.value),
+        disabledOperatorCodes: Array.from(document.querySelectorAll('.chk-lock-operator:checked')).map(cb => cb.dataset.code || '').filter(Boolean),
         disabledProviderApiIds: Array.from(document.querySelectorAll('.chk-lock-provider:checked')).map(cb => cb.value),
         reason: (document.getElementById('emergencyReason').value || '').trim(),
       };

@@ -207,8 +207,8 @@ module.exports = function createUserKycPage({ db }) {
                   <div class="submitted-doc-card">
                     <span class="font-weight-bold text-dark small d-block mb-2"><i class="fa fa-id-card-o text-primary mr-1"></i> Aadhaar Front</span>
                     ${kyc.aadhar_front_data ? `
-                      <img src="${escapeHtml(kyc.aadhar_front_data)}" alt="Aadhaar Front" onclick="openDocPreview(this.src, 'Aadhaar Card Front')">
-                      <button type="button" class="btn btn-outline-primary btn-sm btn-block mt-2" onclick="openDocPreview('${escapeHtml(kyc.aadhar_front_data)}', 'Aadhaar Card Front')">
+                      <img src="${escapeHtml(kyc.aadhar_front_data)}" alt="Aadhaar Front" class="kyc-doc-trigger" data-doc-title="Aadhaar Card Front">
+                      <button type="button" class="btn btn-outline-primary btn-sm btn-block mt-2 kyc-doc-trigger" data-doc-title="Aadhaar Card Front">
                         <i class="fa fa-search-plus mr-1"></i> View Full Image
                       </button>
                     ` : '<div class="py-4 text-muted small">No image uploaded</div>'}
@@ -219,8 +219,8 @@ module.exports = function createUserKycPage({ db }) {
                   <div class="submitted-doc-card">
                     <span class="font-weight-bold text-dark small d-block mb-2"><i class="fa fa-id-card-o text-primary mr-1"></i> Aadhaar Back</span>
                     ${kyc.aadhar_back_data ? `
-                      <img src="${escapeHtml(kyc.aadhar_back_data)}" alt="Aadhaar Back" onclick="openDocPreview(this.src, 'Aadhaar Card Back')">
-                      <button type="button" class="btn btn-outline-primary btn-sm btn-block mt-2" onclick="openDocPreview('${escapeHtml(kyc.aadhar_back_data)}', 'Aadhaar Card Back')">
+                      <img src="${escapeHtml(kyc.aadhar_back_data)}" alt="Aadhaar Back" class="kyc-doc-trigger" data-doc-title="Aadhaar Card Back">
+                      <button type="button" class="btn btn-outline-primary btn-sm btn-block mt-2 kyc-doc-trigger" data-doc-title="Aadhaar Card Back">
                         <i class="fa fa-search-plus mr-1"></i> View Full Image
                       </button>
                     ` : '<div class="py-4 text-muted small">No image uploaded</div>'}
@@ -231,8 +231,8 @@ module.exports = function createUserKycPage({ db }) {
                   <div class="submitted-doc-card">
                     <span class="font-weight-bold text-dark small d-block mb-2"><i class="fa fa-credit-card text-success mr-1"></i> PAN Card Photo</span>
                     ${kyc.pan_card_data ? `
-                      <img src="${escapeHtml(kyc.pan_card_data)}" alt="PAN Card" onclick="openDocPreview(this.src, 'PAN Card Photo')">
-                      <button type="button" class="btn btn-outline-success btn-sm btn-block mt-2" onclick="openDocPreview('${escapeHtml(kyc.pan_card_data)}', 'PAN Card Photo')">
+                      <img src="${escapeHtml(kyc.pan_card_data)}" alt="PAN Card" class="kyc-doc-trigger" data-doc-title="PAN Card Photo">
+                      <button type="button" class="btn btn-outline-success btn-sm btn-block mt-2 kyc-doc-trigger" data-doc-title="PAN Card Photo">
                         <i class="fa fa-search-plus mr-1"></i> View Full Image
                       </button>
                     ` : '<div class="py-4 text-muted small">No image uploaded</div>'}
@@ -444,11 +444,27 @@ module.exports = function createUserKycPage({ db }) {
 
         const reader = new FileReader();
         reader.onload = function(evt) {
-          const dataUrl = evt.target.result;
+          const dataUrl = String(evt.target.result || '');
+          if (!/^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(dataUrl)) {
+            alert('Invalid image format. Only PNG, JPG, JPEG, or WebP images are allowed.');
+            input.value = '';
+            return;
+          }
           onDataReady(dataUrl);
-          wrap.innerHTML = '<img src="' + dataUrl + '" class="doc-preview-img mb-2">' +
-                           '<div class="small text-success font-weight-bold"><i class="fa fa-check-circle"></i> ' + escapeHtmlClient(file.name) + '</div>' +
-                           '<small class="text-muted d-block">Click to change</small>';
+          wrap.innerHTML = '';
+          const imgEl = document.createElement('img');
+          imgEl.src = dataUrl;
+          imgEl.className = 'doc-preview-img mb-2';
+          const nameEl = document.createElement('div');
+          nameEl.className = 'small text-success font-weight-bold';
+          nameEl.innerHTML = '<i class="fa fa-check-circle"></i> ';
+          nameEl.appendChild(document.createTextNode(file.name));
+          const hintEl = document.createElement('small');
+          hintEl.className = 'text-muted d-block';
+          hintEl.textContent = 'Click to change';
+          wrap.appendChild(imgEl);
+          wrap.appendChild(nameEl);
+          wrap.appendChild(hintEl);
         };
         reader.readAsDataURL(file);
       });
@@ -466,14 +482,25 @@ module.exports = function createUserKycPage({ db }) {
 
     // Open image viewer modal
     window.openDocPreview = function(url, title) {
-      if (!url) return;
+      const safeUrl = String(url || '');
+      if (!/^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(safeUrl)) return;
       document.getElementById('docPreviewTitle').textContent = title || 'Document Preview';
       const img = document.getElementById('docPreviewImage');
-      img.src = url;
+      img.src = safeUrl;
       const downloadBtn = document.getElementById('docPreviewDownloadBtn');
-      if (downloadBtn) downloadBtn.href = url;
+      if (downloadBtn) downloadBtn.href = safeUrl;
       $('#docPreviewModal').modal('show');
     };
+
+    document.querySelectorAll('.kyc-doc-trigger').forEach(function(el) {
+      el.addEventListener('click', function() {
+        const card = el.closest('.submitted-doc-card');
+        const imgEl = card ? card.querySelector('img') : null;
+        if (imgEl) {
+          window.openDocPreview(imgEl.src, el.getAttribute('data-doc-title') || 'Document Preview');
+        }
+      });
+    });
 
     // Form submission
     const form = document.getElementById('kycForm');
@@ -545,7 +572,7 @@ module.exports = function createUserKycPage({ db }) {
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Failed to submit KYC.');
 
-          alertBox.innerHTML = '<i class="fa fa-check-circle mr-1"></i> ' + (data.message || 'KYC submitted successfully! Refreshing...');
+          alertBox.innerHTML = '<i class="fa fa-check-circle mr-1"></i> ' + escapeHtmlClient(data.message || 'KYC submitted successfully! Refreshing...');
           alertBox.style.display = 'block';
           setTimeout(function() {
             location.reload();
@@ -569,7 +596,14 @@ module.exports = function createUserKycPage({ db }) {
 </html>`;
 
     const fullHtml = useFullWidthContainers(html);
-    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
+    });
     response.end(await addPanelChrome(fullHtml, { role: 'user', userId: user.id, db, currentPath: '/kyc' }));
   }
 

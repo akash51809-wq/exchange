@@ -20,11 +20,12 @@ module.exports = function createUserFundRedeemPage({ db, formatMinorUnits, getGe
   }
 
   function getTodayString() {
-    const d = new Date();
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
   }
 
   function formatDateTime(isoString) {
@@ -50,8 +51,10 @@ module.exports = function createUserFundRedeemPage({ db, formatMinorUnits, getGe
     const navigation = renderUserNavigation().replace('horizontal-mainwrapper container clearfix', 'horizontal-mainwrapper container-fluid px-2 clearfix');
     const today = getTodayString();
 
-    const fromDate = String(searchParams.get('fromDate') || '').trim();
-    const toDate = String(searchParams.get('toDate') || '').trim();
+    const rawFromDate = String(searchParams.get('fromDate') || '').trim();
+    const rawToDate = String(searchParams.get('toDate') || '').trim();
+    const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(rawFromDate) ? rawFromDate : '';
+    const toDate = /^\d{4}-\d{2}-\d{2}$/.test(rawToDate) ? rawToDate : '';
     const statusFilter = String(searchParams.get('status') || '').trim().toLowerCase();
 
     // 1. Fetch wallet mode and available balances considering hold policy and active liens
@@ -744,7 +747,7 @@ module.exports = function createUserFundRedeemPage({ db, formatMinorUnits, getGe
           }
         }
 
-        if (amount + fee > parseFloat(maxBalRupees)) {
+        if (Math.round(amount * 100) + Math.round(fee * 100) > Math.round(parseFloat(maxBalRupees) * 100)) {
           topError.textContent = 'Withdrawal amount ₹' + amount.toFixed(2) + ' + ' + mode + ' fee ₹' + fee.toFixed(2) + ' (Total ₹' + (amount + fee).toFixed(2) + ') exceeds available balance ₹' + parseFloat(maxBalRupees).toFixed(2) + '. Max requestable: ₹' + Math.max(0, parseFloat(maxBalRupees) - fee).toFixed(2);
           topError.style.display = 'block';
           return;
@@ -759,6 +762,7 @@ module.exports = function createUserFundRedeemPage({ db, formatMinorUnits, getGe
 
         btnSubmitPayout.disabled = true;
         btnSubmitPayout.innerHTML = '<i class="fa fa-spinner fa-spin mr-1"></i> Processing...';
+        let succeeded = false;
 
         try {
           const res = await fetch('/api/user/payout-request', {
@@ -776,6 +780,7 @@ module.exports = function createUserFundRedeemPage({ db, formatMinorUnits, getGe
             throw new Error(errMsg);
           }
 
+          succeeded = true;
           topAlert.textContent = '✓ Payout request of ₹' + amount.toFixed(2) + ' submitted successfully (' + mode + ')! Amount debited from wallet and sent for Admin processing.';
           topAlert.style.display = 'block';
           setTimeout(() => window.location.reload(), 1500);
@@ -783,8 +788,10 @@ module.exports = function createUserFundRedeemPage({ db, formatMinorUnits, getGe
           topError.textContent = err.message;
           topError.style.display = 'block';
         } finally {
-          btnSubmitPayout.disabled = false;
-          btnSubmitPayout.innerHTML = '<i class="fa fa-check-circle mr-1"></i> Submit Payout Request';
+          if (!succeeded) {
+            btnSubmitPayout.disabled = false;
+            btnSubmitPayout.innerHTML = '<i class="fa fa-check-circle mr-1"></i> Submit Payout Request';
+          }
         }
       });
     }

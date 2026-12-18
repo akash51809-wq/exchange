@@ -50,8 +50,14 @@ module.exports = function createPageModule({ db, formatMinorUnits, decryptFundFi
            </a>`
         : '<span class="text-muted small">—</span>';
 
-      const accountNumber = row.source_account_ciphertext ? decryptFundField(row.source_account_ciphertext, 'account') : '—';
-      const transactionId = row.transaction_id_ciphertext ? decryptFundField(row.transaction_id_ciphertext, 'transaction') : '—';
+      let accountNumber = '—';
+      let transactionId = '—';
+      try {
+        accountNumber = row.source_account_ciphertext ? decryptFundField(row.source_account_ciphertext, 'account') : '—';
+      } catch (_) {}
+      try {
+        transactionId = row.transaction_id_ciphertext ? decryptFundField(row.transaction_id_ciphertext, 'transaction') : '—';
+      } catch (_) {}
 
       const isPending = row.status === 'pending';
       const isApproved = row.status === 'approved';

@@ -12,7 +12,7 @@ const {
   holdP2aBuyerBillingGst,
   releaseOrderP2aBuyerGstHold,
 } = require('../lib/wallet-helper');
-const { assertSafePublicUrl } = require('../lib/ssrf-filter');
+const { assertSafePublicUrl, safeFetch } = require('../lib/ssrf-filter');
 
 const CIRCLES = [
   'All', 'Andhra Pradesh', 'Assam', 'Bihar & Jharkhand', 'Chennai', 'Delhi', 'Gujarat',
@@ -36,9 +36,24 @@ module.exports = function createAdminRechargeReportPage({
   formatMinorUnits,
   decryptMobile,
   decryptServiceConfig,
+  dispatchBuyerCallback,
   sendJson,
   httpError,
 }) {
+
+  function isValidYmd(str) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(str || ''))) return false;
+    const [y, m, d] = str.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
+  }
+
+  function safeParseMinor(str) {
+    const s = String(str || '').trim();
+    if (!/^\d{1,8}(?:\.\d{1,2})?$/.test(s)) return null;
+    const [w, f = ''] = s.split('.');
+    return BigInt(w) * 100n + BigInt(f.padEnd(2, '0'));
+  }
 
   function getTodayString() {
     try {
@@ -949,10 +964,10 @@ module.exports = function createAdminRechargeReportPage({
     const values = [];
     const add = (val) => { values.push(val); return `$${values.length}`; };
 
-    if (filters.fromDate) {
+    if (filters.fromDate && isValidYmd(filters.fromDate)) {
       conditions.push(`COALESCE(r.request_received_at, r.created_at) >= (${add(filters.fromDate)}::date::timestamp AT TIME ZONE 'Asia/Kolkata')`);
     }
-    if (filters.toDate) {
+    if (filters.toDate && isValidYmd(filters.toDate)) {
       conditions.push(`COALESCE(r.request_received_at, r.created_at) < (((${add(filters.toDate)}::date + 1)::timestamp) AT TIME ZONE 'Asia/Kolkata')`);
     }
     if (filters.clientId) {
@@ -974,9 +989,11 @@ module.exports = function createAdminRechargeReportPage({
     if (filters.mobile) {
       conditions.push(`(r.mobile_number LIKE ${add(`%${filters.mobile}%`)} OR r.provider_reference LIKE ${add(`%${filters.mobile}%`)})`);
     }
-    if (filters.amount && !isNaN(Number(filters.amount))) {
-      const amtMinor = BigInt(Math.round(Number(filters.amount) * 100));
-      conditions.push(`r.amount_minor = ${add(amtMinor)}`);
+    if (filters.amount) {
+      const amtMinor = safeParseMinor(filters.amount);
+      if (amtMinor !== null) {
+        conditions.push(`r.amount_minor = ${add(amtMinor)}`);
+      }
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -1214,6 +1231,9 @@ module.exports = function createAdminRechargeReportPage({
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
     });
     response.end(await addPanelChrome(html, { role: 'admin', currentPath: '/admin/reports/recharge-report' }));
   }
@@ -1250,10 +1270,10 @@ module.exports = function createAdminRechargeReportPage({
     const values = [];
     const add = (val) => { values.push(val); return `$${values.length}`; };
 
-    if (filters.fromDate) {
+    if (filters.fromDate && isValidYmd(filters.fromDate)) {
       conditions.push(`COALESCE(r.request_received_at, r.created_at) >= (${add(filters.fromDate)}::date::timestamp AT TIME ZONE 'Asia/Kolkata')`);
     }
-    if (filters.toDate) {
+    if (filters.toDate && isValidYmd(filters.toDate)) {
       conditions.push(`COALESCE(r.request_received_at, r.created_at) < (((${add(filters.toDate)}::date + 1)::timestamp) AT TIME ZONE 'Asia/Kolkata')`);
     }
     if (filters.clientId) {
@@ -1280,9 +1300,11 @@ module.exports = function createAdminRechargeReportPage({
     if (filters.mobile) {
       conditions.push(`(r.mobile_number LIKE ${add(`%${filters.mobile}%`)} OR r.provider_reference LIKE ${add(`%${filters.mobile}%`)})`);
     }
-    if (filters.amount && !isNaN(Number(filters.amount))) {
-      const amtMinor = BigInt(Math.round(Number(filters.amount) * 100));
-      conditions.push(`r.amount_minor = ${add(amtMinor)}`);
+    if (filters.amount) {
+      const amtMinor = safeParseMinor(filters.amount);
+      if (amtMinor !== null) {
+        conditions.push(`r.amount_minor = ${add(amtMinor)}`);
+      }
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -1506,6 +1528,9 @@ module.exports = function createAdminRechargeReportPage({
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
     });
     response.end(await addPanelChrome(html, { role: 'admin', currentPath: '/admin/reports/pending-recharge' }));
   }
@@ -1691,6 +1716,9 @@ module.exports = function createAdminRechargeReportPage({
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
     });
     response.end(await addPanelChrome(html, { role: 'admin', currentPath: '/admin/reports/live-recharge' }));
   }
@@ -1846,30 +1874,32 @@ module.exports = function createAdminRechargeReportPage({
   async function handleMarkFailed(request, response, input, admin) {
     const orderId = String(input.orderId || '').trim();
     const reason = String(input.reason || 'Failed by Administrator').trim();
-    if (!orderId) throw httpError('Order ID is required.', 400);
+    if (!orderId || !UUID_REGEX.test(orderId)) throw httpError('Valid Order ID is required.', 400);
 
     const client = await db.connect();
+    let settledCbInfo = null;
     try {
       await client.query('BEGIN');
       const orderRes = await client.query(
-        `SELECT id, user_id, seller_user_id, seller_api_id, amount_minor, cost_minor, margin_minor, seller_margin_minor,
-                mobile_number, status, idempotency_key, response_payload
+        `SELECT id, user_id, seller_user_id, seller_api_id, operator_code, amount_minor, cost_minor, margin_minor, seller_margin_minor,
+                mobile_number, status, idempotency_key, provider_reference, buyer_margin_percent, response_payload
          FROM recharge_orders
          WHERE id = $1 FOR UPDATE`,
         [orderId],
       );
       if (!orderRes.rowCount) throw httpError('Transaction not found.', 404);
       const order = orderRes.rows[0];
+      const wasPending = ['pending', 'processing', 'in_process'].includes(String(order.status || '').toLowerCase());
 
-      if (order.status !== 'successful' && order.status !== 'pending' && order.status !== 'processing') {
+      if (order.status !== 'successful' && !wasPending) {
         throw httpError('Only successful or pending transactions can be marked as failed.', 400);
       }
 
       const buyerId = order.user_id;
       // Check if buyer margin was already credited
       const marginEntryRes = await client.query(
-        "SELECT 1 FROM wallet_entries WHERE (idempotency_key = $1 OR idempotency_key = $2) LIMIT 1",
-        [`rech_comm_${order.idempotency_key}`, `cb_comm_${order.id}`],
+        "SELECT 1 FROM wallet_entries WHERE idempotency_key IN ($1, $2, $3) LIMIT 1",
+        [`rech_comm_${order.idempotency_key}`, `cb_comm_${order.id}`, `adm_succ_comm_${order.id}`],
       );
       const marginWasCredited = marginEntryRes.rowCount > 0 || order.status === 'successful';
       const refundAmountMinor = marginWasCredited
@@ -1889,15 +1919,16 @@ module.exports = function createAdminRechargeReportPage({
 
       if (isSeparate) {
         const newBuyerBal = BigInt(buyerWallet.buyer_balance_minor || 0) + refundAmountMinor;
+        const newTotalBal = BigInt(buyerWallet.seller_balance_minor || 0) + newBuyerBal;
         await client.query(
-          "UPDATE wallets SET buyer_balance_minor = $1, balance_minor = balance_minor + $2, updated_at = now() WHERE id = $3",
-          [newBuyerBal, refundAmountMinor, buyerWallet.id],
+          "UPDATE wallets SET buyer_balance_minor = $1, balance_minor = $2, updated_at = now() WHERE id = $3",
+          [newBuyerBal, newTotalBal, buyerWallet.id],
         );
       } else {
         const newBuyerBal = BigInt(buyerWallet.balance_minor || 0) + refundAmountMinor;
         await client.query(
-          "UPDATE wallets SET balance_minor = $1, buyer_balance_minor = buyer_balance_minor + $2, updated_at = now() WHERE id = $3",
-          [newBuyerBal, refundAmountMinor, buyerWallet.id],
+          "UPDATE wallets SET balance_minor = $1, buyer_balance_minor = $1, updated_at = now() WHERE id = $2",
+          [newBuyerBal, buyerWallet.id],
         );
       }
 
@@ -1927,15 +1958,18 @@ module.exports = function createAdminRechargeReportPage({
           if (sellerWalletRes.rowCount > 0) {
             const sellerWallet = sellerWalletRes.rows[0];
             if (isSeparate) {
-              const newSellerBal = BigInt(sellerWallet.seller_balance_minor || 0) - sellerCreditMinor;
+              const curSeller = BigInt(sellerWallet.seller_balance_minor || 0);
+              const newSellerBal = curSeller > sellerCreditMinor ? curSeller - sellerCreditMinor : 0n;
+              const newTotalBal = BigInt(sellerWallet.buyer_balance_minor || 0) + newSellerBal;
               await client.query(
-                "UPDATE wallets SET seller_balance_minor = GREATEST(0, $1), balance_minor = GREATEST(0, balance_minor - $2), updated_at = now() WHERE id = $3",
-                [newSellerBal, sellerCreditMinor, sellerWallet.id],
+                "UPDATE wallets SET seller_balance_minor = $1, balance_minor = $2, updated_at = now() WHERE id = $3",
+                [newSellerBal, newTotalBal, sellerWallet.id],
               );
             } else {
-              const newSellerBal = BigInt(sellerWallet.balance_minor || 0) - sellerCreditMinor;
+              const curBal = BigInt(sellerWallet.balance_minor || 0);
+              const newSellerBal = curBal > sellerCreditMinor ? curBal - sellerCreditMinor : 0n;
               await client.query(
-                "UPDATE wallets SET balance_minor = GREATEST(0, $1), seller_balance_minor = GREATEST(0, seller_balance_minor - $2), updated_at = now() WHERE id = $3",
+                "UPDATE wallets SET balance_minor = $1, seller_balance_minor = GREATEST(0, seller_balance_minor - $2), updated_at = now() WHERE id = $3",
                 [newSellerBal, sellerCreditMinor, sellerWallet.id],
               );
             }
@@ -1976,17 +2010,41 @@ module.exports = function createAdminRechargeReportPage({
           sellerId: order.seller_user_id,
           rechargeAmountMinor: order.amount_minor,
           reason,
-        }).catch(() => {});
+        });
       }
       await releaseOrderP2aBuyerGstHold(client, {
         orderId: order.id,
         releasedBy: admin.id,
-        reason,
-      }).catch(() => {});
+      });
+
+      if (wasPending) {
+        const bCbRes = await client.query('SELECT callback_url FROM users WHERE id = $1', [buyerId]);
+        const cbUrl = bCbRes.rows[0]?.callback_url || '';
+        if (cbUrl) {
+          settledCbInfo = {
+            callbackUrl: cbUrl,
+            orderId: order.id,
+            payload: {
+              status: 'FAILED',
+              recharge_id: order.id,
+              ref_id: order.idempotency_key,
+              operator: order.operator_code || '',
+              number: order.mobile_number || '',
+              amount: (Number(order.amount_minor) / 100).toFixed(2),
+              buyer_margin: '0.00',
+              opt_id: order.provider_reference || '',
+              statuscode: '1',
+            },
+          };
+        }
+      }
 
       await client.query('COMMIT');
       if (order.seller_api_id) {
         checkAndSuspendSellerApiOnDailyRefund(db, order.seller_api_id).catch(() => {});
+      }
+      if (settledCbInfo && typeof dispatchBuyerCallback === 'function') {
+        dispatchBuyerCallback(settledCbInfo).catch(() => {});
       }
       sendJson(response, 200, { ok: true, message: 'Transaction marked as failed and buyer wallet refunded successfully.' });
     } catch (err) {
@@ -2004,14 +2062,15 @@ module.exports = function createAdminRechargeReportPage({
     const orderId = String(input.orderId || '').trim();
     const opeId = String(input.opeId || '').trim();
     const reason = String(input.reason || 'Manually cleared as SUCCESS by Administrator').trim();
-    if (!orderId) throw httpError('Order ID is required.', 400);
+    if (!orderId || !UUID_REGEX.test(orderId)) throw httpError('Valid Order ID is required.', 400);
 
     const client = await db.connect();
+    let settledCbInfo = null;
     try {
       await client.query('BEGIN');
       const orderRes = await client.query(
-        `SELECT id, user_id, seller_user_id, seller_api_id, amount_minor, cost_minor, margin_minor, seller_margin_minor,
-                mobile_number, status, idempotency_key, provider_reference, response_payload
+        `SELECT id, user_id, seller_user_id, seller_api_id, operator_code, amount_minor, cost_minor, margin_minor, seller_margin_minor,
+                mobile_number, status, idempotency_key, provider_reference, response_payload, gst_type, buyer_margin_percent, created_at
          FROM recharge_orders
          WHERE id = $1 FOR UPDATE`,
         [orderId],
@@ -2133,11 +2192,12 @@ module.exports = function createAdminRechargeReportPage({
         [finalOpeId || '', JSON.stringify(updatedPayload), order.id],
       );
 
-      await releaseDisputeLien(client, { orderId: order.id }).catch(() => {});
+      await releaseDisputeLien(client, { orderId: order.id });
       if (order.status !== 'successful') {
-        const bUserRes = await client.query('SELECT gst_type, state FROM users WHERE id = $1', [order.user_id]).catch(() => ({ rows: [] }));
+        const bUserRes = await client.query('SELECT gst_type, state, callback_url FROM users WHERE id = $1', [order.user_id]);
         const bUser = bUserRes.rows[0] || {};
         if ((order.gst_type || bUser.gst_type) === 'P2A') {
+          const admStateRes = await client.query("SELECT state FROM users WHERE role = 'admin' AND state IS NOT NULL AND state <> '' LIMIT 1");
           await holdP2aBuyerBillingGst(client, {
             userId: order.user_id,
             orderId: order.id,
@@ -2145,10 +2205,31 @@ module.exports = function createAdminRechargeReportPage({
             createdAt: order.created_at,
             decryptServiceConfig,
             userState: bUser.state || '',
-          }).catch(() => {});
+            adminState: admStateRes.rows[0]?.state || 'Uttar Pradesh',
+          });
+        }
+        if (bUser.callback_url) {
+          settledCbInfo = {
+            callbackUrl: bUser.callback_url,
+            orderId: order.id,
+            payload: {
+              status: 'SUCCESS',
+              recharge_id: order.id,
+              ref_id: order.idempotency_key,
+              operator: order.operator_code || '',
+              number: order.mobile_number || '',
+              amount: (Number(order.amount_minor) / 100).toFixed(2),
+              buyer_margin: Number(order.buyer_margin_percent || 0).toFixed(2),
+              opt_id: finalOpeId || '',
+              statuscode: '0',
+            },
+          };
         }
       }
       await client.query('COMMIT');
+      if (settledCbInfo && typeof dispatchBuyerCallback === 'function') {
+        dispatchBuyerCallback(settledCbInfo).catch(() => {});
+      }
 
       sendJson(response, 200, { ok: true, message: 'Pending transaction settled as SUCCESS and balances updated.' });
     } catch (err) {
@@ -2232,7 +2313,7 @@ module.exports = function createAdminRechargeReportPage({
     };
 
     try {
-      let cbRes = await fetch(urlObj.toString(), {
+      let cbRes = await safeFetch(urlObj.toString(), {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -2253,7 +2334,7 @@ module.exports = function createAdminRechargeReportPage({
             getUrlObj.searchParams.set(k, String(v));
           }
         }
-        cbRes = await fetch(getUrlObj.toString(), {
+        cbRes = await safeFetch(getUrlObj.toString(), {
           method: 'GET',
           headers: { 'user-agent': 'Exchange-Recharge-Engine/1.0' },
           signal: AbortSignal.timeout(10000),
@@ -2353,34 +2434,25 @@ module.exports = function createAdminRechargeReportPage({
     const inboundReq = payload.inbound_request || {};
     const routingAttempts = Array.isArray(payload.routing_attempts) ? payload.routing_attempts : [];
     const firstAttempt = routingAttempts[0] || {};
-    const buyerName = row.buyer_name || (row.buyer_username === '9335819686' ? 'Easy Recharge' : (row.buyer_username || 'Buyer'));
-    const buyerUsername = row.buyer_username || '9335819686';
-    const sellerName = row.seller_name || firstAttempt.seller_api_name || (firstAttempt.seller_user_id === '238a2ed5-ed1b-4b62-8b45-b7e58e1c97ad' ? 'Goyal Pay' : (row.seller_username || 'Seller'));
-    const sellerUsername = row.seller_username || 'goyalpay';
+    const buyerName = row.buyer_name || row.buyer_username || 'Buyer';
+    const buyerUsername = row.buyer_username || '-';
+    const sellerName = row.seller_name || firstAttempt.seller_api_name || row.seller_username || 'Seller';
+    const sellerUsername = row.seller_username || '-';
 
     const inboundReqUrl = inboundReq.url
-      ? (inboundReq.url.startsWith('http') ? inboundReq.url : `https://exchange.easyrechargesolution.com${inboundReq.url}`)
-      : `https://exchange.easyrechargesolution.com/webservices/api/recharge?username=${row.buyer_username || '****'}&number=${mobile}&operator=${row.operator_code || 'AT'}&amount=${amountFormatted}&ref_id=${row.idempotency_key || '-'}`;
+      ? inboundReq.url
+      : `/webservices/api/recharge?username=${row.buyer_username || '****'}&number=${mobile}&operator=${row.operator_code || '-'}&amount=${amountFormatted}&ref_id=${row.idempotency_key || '-'}`;
 
     const inboundParams = inboundReq.params || {
       number: mobile,
       amount: amountFormatted,
-      operator: row.operator_code || row.operator_name || 'AT',
+      operator: row.operator_code || row.operator_name || '-',
       ref_id: row.idempotency_key || '-',
       circle: row.circle_name || 'All',
     };
 
-    let outboundTargetUrl = firstAttempt.target_url || payload.targetUrl;
-    if (!outboundTargetUrl || outboundTargetUrl === 'Internal Stock Router') {
-      outboundTargetUrl = sellerName.toLowerCase().includes('goyal') ? 'https://www.goyalpay.com/webservices/api/recharge' : (payload.targetUrl || 'Seller Gateway');
-    }
-
-    let outboundRequestData = firstAttempt.request_data;
-    if (!outboundRequestData || outboundRequestData.includes('Member_request_txnid=')) {
-      if (sellerName.toLowerCase().includes('goyal')) {
-        outboundRequestData = `username=9335819686&api_token=****&number=${mobile}&amount=${amountFormatted}&operator=${row.operator_code || 'AT'}&ref_id=${shortRechargeId}`;
-      }
-    }
+    const outboundTargetUrl = firstAttempt.target_url || payload.targetUrl || 'Seller Gateway';
+    const outboundRequestData = firstAttempt.request_data || '';
 
     const sellerRawResp = typeof firstAttempt.raw_response === 'string'
       ? firstAttempt.raw_response
@@ -2594,39 +2666,63 @@ module.exports = function createAdminRechargeReportPage({
    */
   async function handleRaiseDispute(request, response, input, admin) {
     const orderId = String(input.orderId || '').trim();
-    const reason = String(input.reason || '').trim();
-    if (!orderId) throw httpError('Order ID is required.', 400);
+    const reason = String(input.reason || '').trim().slice(0, 255);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)) {
+      throw httpError('Valid Order ID is required.', 400);
+    }
     if (!reason) throw httpError('Dispute reason is required.', 400);
 
-    const orderRes = await db.query(
-      'SELECT id, user_id, seller_user_id, status FROM recharge_orders WHERE id = $1',
-      [orderId],
-    );
-    if (!orderRes.rowCount) throw httpError('Transaction not found.', 404);
-    const order = orderRes.rows[0];
+    const client = await db.connect();
+    let dispCode = '';
+    try {
+      await client.query('BEGIN');
+      const orderRes = await client.query(
+        'SELECT id, user_id, seller_user_id, amount_minor, status, dispute_status FROM recharge_orders WHERE id = $1 FOR UPDATE',
+        [orderId],
+      );
+      if (!orderRes.rowCount) throw httpError('Transaction not found.', 404);
+      const order = orderRes.rows[0];
 
-    const dispCode = 'DSP-' + order.id.slice(0, 8).toUpperCase();
-    await db.query(
-      `UPDATE recharge_orders
-       SET dispute_status = 'pending', dispute_reason = $1, dispute_created_at = now(), updated_at = now()
-       WHERE id = $2`,
-      [reason, order.id],
-    );
+      if (order.dispute_status === 'accepted' || order.status === 'refunded') {
+        throw httpError('This transaction has already been refunded.', 400);
+      }
+      if (order.dispute_status === 'pending') {
+        throw httpError('A dispute is already pending for this transaction.', 400);
+      }
+      if (order.status !== 'successful') {
+        throw httpError(`Dispute can only be raised for successful orders (current status: ${order.status}).`, 400);
+      }
 
-    await db.query(
-      `INSERT INTO recharge_disputes (
-         order_id, buyer_id, seller_id, dispute_code, reason, status, created_at, updated_at
-       ) VALUES ($1, $2, $3, $4, $5, 'pending', now(), now())
-       ON CONFLICT DO NOTHING`,
-      [order.id, order.user_id, order.seller_user_id, dispCode, reason],
-    ).catch(() => {});
+      dispCode = 'DSP-' + order.id.slice(0, 8).toUpperCase();
+      await client.query(
+        `UPDATE recharge_orders
+         SET dispute_status = 'pending', dispute_reason = $1, dispute_created_at = now(), updated_at = now()
+         WHERE id = $2`,
+        [reason, order.id],
+      );
 
-    if (order.seller_user_id) {
-      await holdDisputeLien(db, {
-        orderId: order.id,
-        sellerId: order.seller_user_id,
-        rechargeAmountMinor: order.amount_minor,
-      }).catch(() => {});
+      await client.query(
+        `INSERT INTO recharge_disputes (
+           order_id, buyer_id, seller_id, dispute_code, reason, status, created_at, updated_at
+         ) VALUES ($1, $2, $3, $4, $5, 'pending', now(), now())
+         ON CONFLICT DO NOTHING`,
+        [order.id, order.user_id, order.seller_user_id, dispCode, reason],
+      );
+
+      if (order.seller_user_id) {
+        await holdDisputeLien(client, {
+          orderId: order.id,
+          sellerId: order.seller_user_id,
+          rechargeAmountMinor: order.amount_minor,
+        });
+      }
+
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
     }
 
     sendJson(response, 200, { ok: true, message: 'Dispute recorded successfully.', disputeCode: dispCode });

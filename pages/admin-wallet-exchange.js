@@ -52,8 +52,10 @@ module.exports = function createAdminWalletExchangePage({
    * Helper to build SQL WHERE clause
    */
   function buildConditions(params) {
-    const fromDate = String(params.get('fromDate') || '').trim();
-    const toDate = String(params.get('toDate') || '').trim();
+    const rawFromDate = String(params.get('fromDate') || '').trim();
+    const rawToDate = String(params.get('toDate') || '').trim();
+    const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(rawFromDate) ? rawFromDate : '';
+    const toDate = /^\d{4}-\d{2}-\d{2}$/.test(rawToDate) ? rawToDate : '';
     const partyName = String(params.get('partyName') || params.get('party') || '').trim();
     const entryType = String(params.get('entryType') || '').trim().toLowerCase();
     const referenceType = String(params.get('referenceType') || '').trim();
@@ -170,15 +172,31 @@ module.exports = function createAdminWalletExchangePage({
     } = buildConditions(searchParams);
 
     const query = `
+      WITH entry_balances AS (
+        SELECT we2.id,
+               (w2.balance_minor - COALESCE(SUM(
+                 CASE
+                   WHEN we2.entry_type = 'debit' THEN -we2.amount_minor
+                   ELSE we2.amount_minor
+                 END
+               ) OVER (
+                 PARTITION BY we2.wallet_id
+                 ORDER BY we2.created_at DESC, we2.id DESC
+                 ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+               ), 0)) AS balance_after_minor
+        FROM wallet_entries we2
+        JOIN wallets w2 ON w2.id = we2.wallet_id
+      )
       SELECT we.id, we.created_at, we.amount_minor, we.entry_type, we.reference_type,
              we.reference_id, we.idempotency_key, we.description,
              u.id AS user_id, u.username, u.name AS user_name, u.business_name, u.role,
-             COALESCE(w.balance_minor, 0) AS current_balance_minor
+             COALESCE(eb.balance_after_minor, w.balance_minor, 0) AS balance_after_minor
       FROM wallet_entries we
       JOIN users u ON u.id = we.user_id
       JOIN wallets w ON w.id = we.wallet_id
+      LEFT JOIN entry_balances eb ON eb.id = we.id
       ${whereClause}
-      ORDER BY we.created_at DESC
+      ORDER BY we.created_at DESC, we.id DESC
       LIMIT 500
     `;
 
@@ -207,7 +225,7 @@ module.exports = function createAdminWalletExchangePage({
     // Format Table Rows
     const rowsHtml = result.rows.map((row, idx) => {
       const amt = BigInt(row.amount_minor || 0);
-      const curBal = BigInt(row.current_balance_minor || 0);
+      const balAfter = BigInt(row.balance_after_minor ?? 0);
 
       let typeBadge = '';
       if (row.entry_type === 'credit') {
@@ -231,7 +249,9 @@ module.exports = function createAdminWalletExchangePage({
         payout_request: 'Payout Redeem (Debit)',
         payout_refund: 'Rejected Payout Refund',
         seller_sales_credit: 'Seller Sale Settlement (Credit)',
+        wallet_exchange: 'Seller to Buyer Wallet Exchange',
         manual_admin_update: 'Manual Admin Adjustment',
+        dispute_lien_penalty: 'Dispute / Lean Hold Adjustment',
       };
       const categoryLabel = refLabels[row.reference_type] || row.reference_type || 'General Wallet';
 
@@ -270,7 +290,7 @@ module.exports = function createAdminWalletExchangePage({
             <div class="small text-muted font-monospace">${escapeHtml(row.idempotency_key || '—')}</div>
           </td>
           <td class="text-right font-monospace">
-            <span class="badge badge-light border font-weight-bold text-primary">₹${formatRupeesFromMinor(curBal)}</span>
+            <span class="badge badge-light border font-weight-bold text-primary">₹${formatRupeesFromMinor(balAfter)}</span>
           </td>
         </tr>
       `;
@@ -376,6 +396,8 @@ module.exports = function createAdminWalletExchangePage({
                     <option value="fail_recharge"${referenceType === 'fail_recharge' ? ' selected' : ''}>Failed Recharge Refund</option>
                     <option value="fund_request"${referenceType === 'fund_request' ? ' selected' : ''}>Fund Topup</option>
                     <option value="payout_request"${referenceType === 'payout_request' ? ' selected' : ''}>Payout Redeem</option>
+                    <option value="payout_refund"${referenceType === 'payout_refund' ? ' selected' : ''}>Rejected Payout Refund</option>
+                    <option value="wallet_exchange"${referenceType === 'wallet_exchange' ? ' selected' : ''}>Wallet Exchange</option>
                     <option value="manual_admin_update"${referenceType === 'manual_admin_update' ? ' selected' : ''}>Manual Admin</option>
                   </select>
                 </div>

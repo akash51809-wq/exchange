@@ -19,6 +19,7 @@ const { clearPolicyCache } = require('../lib/wallet-helper');
 const { checkAndDeactivateInactiveUsers } = require('../lib/user-inactivity-service');
 const baileysWhatsappService = require('../lib/baileys-whatsapp-service');
 const { invalidateWebsiteCache } = require('../lib/website-cache');
+const { decodeAndValidateUpload } = require('../lib/file-security');
 
 module.exports = function createAdminServiceSettingsPage({
   db,
@@ -1616,7 +1617,7 @@ module.exports = function createAdminServiceSettingsPage({
                                 <code class="small text-dark font-monospace d-block" style="word-break: break-all;">https://planapi.in/api/Mobile/OperatorFetchNew?ApiUserID=[ApiUserID]&amp;ApiPassword=[ApiPassword]&amp;Mobileno=[Mobileno]</code>
                               </td>
                               <td class="align-middle small font-monospace" id="providerListCredsEzytm">
-                                ApiUserID: <strong>5100</strong>
+                                ApiUserID: <strong>Configured in settings</strong>
                               </td>
                               <td class="text-center align-middle">
                                 <span id="providerListBadgeEzytm" class="badge badge-success px-2 py-1">Active</span>
@@ -1634,10 +1635,10 @@ module.exports = function createAdminServiceSettingsPage({
                                 <small class="text-muted">OperatorFetchNew</small>
                               </td>
                               <td class="align-middle">
-                                <code class="small text-dark font-monospace d-block" style="word-break: break-all;">https://services.easyrechargesolution.com/api/Mobile/OperatorFetchNew?ApiUserID=8840457632&amp;token=undefined&amp;Mobileno=XXXXXXXXXXX</code>
+                                <code class="small text-dark font-monospace d-block" style="word-break: break-all;">https://services.easyrechargesolution.com/api/Mobile/OperatorFetchNew?ApiUserID=[ApiUserID]&amp;token=[Token]&amp;Mobileno=[Mobileno]</code>
                               </td>
                               <td class="align-middle small font-monospace" id="providerListCredsErs">
-                                ApiUserID: <strong>8840457632</strong><br>token: <strong>undefined</strong>
+                                ApiUserID: <strong>Configured in settings</strong><br>token: <strong>Configured</strong>
                               </td>
                               <td class="text-center align-middle">
                                 <span id="providerListBadgeErs" class="badge badge-secondary px-2 py-1">Standby</span>
@@ -1663,7 +1664,7 @@ module.exports = function createAdminServiceSettingsPage({
                         <div class="mt-2 font-monospace small bg-white p-2 rounded border text-dark">
                           <div><strong>1. EZYTM Check Circle:</strong> <code>https://planapi.in/api/Mobile/OperatorFetchNew?ApiUserID=[ApiUserID]&amp;ApiPassword=[ApiPassword]&amp;Mobileno=[Mobileno]</code></div>
                           <div class="mt-1"><strong>2. EZYTM Check R-Offer:</strong> <code>https://planapi.in/api/Mobile/RofferCheck?apimember_id=[apimember_id]&amp;api_password=[api_password]&amp;operator_code=[OpCode]&amp;mobile_no=[mobile_no]</code></div>
-                          <div class="mt-1"><strong>3. ERS Operator &amp; Circle:</strong> <code>https://services.easyrechargesolution.com/api/Mobile/OperatorFetchNew?ApiUserID=8840457632&amp;token=undefined&amp;Mobileno=XXXXXXXXXXX</code></div>
+                          <div class="mt-1"><strong>3. ERS Operator &amp; Circle:</strong> <code>https://services.easyrechargesolution.com/api/Mobile/OperatorFetchNew?ApiUserID=[ApiUserID]&amp;token=[Token]&amp;Mobileno=[Mobileno]</code></div>
                         </div>
 
                         <div class="mt-2 text-dark small">
@@ -1698,7 +1699,7 @@ module.exports = function createAdminServiceSettingsPage({
                         <label for="ezytmApiUserId" class="font-weight-bold small text-dark">
                           User ID / Member ID <span class="text-danger">*</span>
                         </label>
-                        <input type="text" id="ezytmApiUserId" class="form-control font-monospace font-weight-bold" placeholder="e.g. 5100" value="5100" required>
+                        <input type="text" id="ezytmApiUserId" class="form-control font-monospace font-weight-bold" placeholder="Enter EZYTM ApiUserID" value="" required>
                         <small class="form-text text-muted">Your registered MemberID credentials (apimember_id / ApiUserID)</small>
                       </div>
 
@@ -1707,7 +1708,7 @@ module.exports = function createAdminServiceSettingsPage({
                           Password / API Password <span class="text-danger">*</span>
                         </label>
                         <div class="input-group">
-                          <input type="password" id="ezytmApiPassword" class="form-control font-monospace font-weight-bold" placeholder="Enter ApiPassword" value="amart@74" required>
+                          <input type="password" id="ezytmApiPassword" class="form-control font-monospace font-weight-bold" placeholder="Enter ApiPassword" value="" required>
                           <div class="input-group-append">
                             <button type="button" class="btn btn-outline-secondary btn-toggle-pw" data-for="#ezytmApiPassword">
                               <i class="fa fa-eye"></i>
@@ -1723,16 +1724,16 @@ module.exports = function createAdminServiceSettingsPage({
                         <label for="ersApiUserId" class="font-weight-bold small text-dark">
                           ERS ApiUserID <span class="text-danger">*</span>
                         </label>
-                        <input type="text" id="ersApiUserId" class="form-control font-monospace font-weight-bold" placeholder="e.g. 8840457632" value="8840457632">
-                        <small class="form-text text-muted">ERS registered ApiUserID parameter (default: 8840457632)</small>
+                        <input type="text" id="ersApiUserId" class="form-control font-monospace font-weight-bold" placeholder="Enter ERS ApiUserID" value="">
+                        <small class="form-text text-muted">ERS registered ApiUserID parameter</small>
                       </div>
 
                       <div class="col-md-6 form-group">
                         <label for="ersToken" class="font-weight-bold small text-dark">
                           ERS Token <span class="text-danger">*</span>
                         </label>
-                        <input type="text" id="ersToken" class="form-control font-monospace font-weight-bold" placeholder="e.g. undefined" value="undefined">
-                        <small class="form-text text-muted">ERS token query parameter (default: undefined)</small>
+                        <input type="text" id="ersToken" class="form-control font-monospace font-weight-bold" placeholder="Enter ERS token" value="">
+                        <small class="form-text text-muted">ERS token query parameter</small>
                       </div>
                     </div>
 
@@ -2637,11 +2638,11 @@ module.exports = function createAdminServiceSettingsPage({
 
       const cEzytm = document.getElementById('providerListCredsEzytm');
       if (cEzytm && ezytmUserEl) {
-        cEzytm.innerHTML = 'ApiUserID: <strong>' + escapeHtml(ezytmUserEl.value.trim() || '5100') + '</strong>';
+        cEzytm.innerHTML = 'ApiUserID: <strong>' + escapeHtml(ezytmUserEl.value.trim() || 'Not Set') + '</strong>';
       }
       const cErs = document.getElementById('providerListCredsErs');
       if (cErs && ersUserEl && ersTokenEl) {
-        cErs.innerHTML = 'ApiUserID: <strong>' + escapeHtml(ersUserEl.value.trim() || '8840457632') + '</strong><br>token: <strong>' + escapeHtml(ersTokenEl.value.trim() || 'undefined') + '</strong>';
+        cErs.innerHTML = 'ApiUserID: <strong>' + escapeHtml(ersUserEl.value.trim() || 'Not Set') + '</strong><br>token: <strong>' + (ersTokenEl.value.trim() ? 'Set' : 'Not Set') + '</strong>';
       }
     }
 
@@ -2911,17 +2912,17 @@ module.exports = function createAdminServiceSettingsPage({
             document.getElementById('planApiProvider').value = activeProv;
           }
           if (document.getElementById('ezytmApiUserId')) {
-            document.getElementById('ezytmApiUserId').value = p.ezytmApiUserId || (activeProv === 'ezytm' ? p.apiUserId : '') || '5100';
+            document.getElementById('ezytmApiUserId').value = p.ezytmApiUserId || (activeProv === 'ezytm' ? p.apiUserId : '') || '';
           }
           if (document.getElementById('ezytmApiPassword')) {
-            document.getElementById('ezytmApiPassword').value = p.ezytmApiPassword || (activeProv === 'ezytm' ? p.apiPassword : '') || 'amart@74';
+            document.getElementById('ezytmApiPassword').value = p.ezytmApiPassword || (activeProv === 'ezytm' ? p.apiPassword : '') || '';
           }
           if (document.getElementById('ersApiUserId')) {
-            document.getElementById('ersApiUserId').value = p.ersApiUserId || (activeProv === 'ers' ? p.apiUserId : '') || '8840457632';
+            document.getElementById('ersApiUserId').value = p.ersApiUserId || (activeProv === 'ers' ? p.apiUserId : '') || '';
           }
           if (document.getElementById('ersToken')) {
-            const tok = p.ersToken !== undefined ? p.ersToken : (activeProv === 'ers' && p.token !== undefined ? p.token : 'undefined');
-            document.getElementById('ersToken').value = tok === '' ? 'undefined' : tok;
+            const tok = p.ersToken !== undefined ? p.ersToken : (activeProv === 'ers' && p.token !== undefined ? p.token : '');
+            document.getElementById('ersToken').value = tok || '';
           }
           syncPlanApiProviderUi(activeProv);
         }
@@ -3152,11 +3153,11 @@ module.exports = function createAdminServiceSettingsPage({
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Test Email Delivery Failed.');
         testEmailAlert.className = 'alert alert-success mt-3';
-        testEmailAlert.innerHTML = '<strong>✓ Email Sent Successfully!</strong> ' + (data.message || 'Email verified.');
+        testEmailAlert.innerHTML = '<strong>✓ Email Sent Successfully!</strong> ' + escapeHtml(data.message || 'Email verified.');
         testEmailAlert.style.display = 'block';
       } catch (err) {
         testEmailAlert.className = 'alert alert-danger mt-3';
-        testEmailAlert.innerHTML = '<strong>✗ Email Test Failed:</strong> ' + err.message;
+        testEmailAlert.innerHTML = '<strong>✗ Email Test Failed:</strong> ' + escapeHtml(err.message || 'Unknown error');
         testEmailAlert.style.display = 'block';
       } finally {
         btnSendTestEmail.disabled = false;
@@ -3269,16 +3270,16 @@ module.exports = function createAdminServiceSettingsPage({
         if (res.ok) {
           alertBox.className = 'alert alert-success mt-3';
           alertBox.innerHTML = '<strong><i class="fa fa-check-circle mr-1"></i>Parser Success:</strong> ' +
-            (data.message || 'Processed') +
-            '<div class="mt-1 small font-monospace">Bank: ' + (data.bank || 'N/A') + ' | Amount: ₹' + (data.amountStr || '0') + ' | UTR: ' + (data.utr || 'N/A') + ' | Match: ' + (data.matchStatus || 'unmatched') + '</div>';
+            escapeHtml(data.message || 'Processed') +
+            '<div class="mt-1 small font-monospace">Bank: ' + escapeHtml(data.bank || 'N/A') + ' | Amount: ₹' + escapeHtml(data.amountStr || '0') + ' | UTR: ' + escapeHtml(data.utr || 'N/A') + ' | Match: ' + escapeHtml(data.matchStatus || 'unmatched') + '</div>';
         } else {
           alertBox.className = 'alert alert-danger mt-3';
-          alertBox.innerHTML = '<strong><i class="fa fa-times-circle mr-1"></i>Error:</strong> ' + (data.error || 'Failed');
+          alertBox.innerHTML = '<strong><i class="fa fa-times-circle mr-1"></i>Error:</strong> ' + escapeHtml(data.error || 'Failed');
         }
       } catch (err) {
         alertBox.style.display = 'block';
         alertBox.className = 'alert alert-danger mt-3';
-        alertBox.innerHTML = '<strong><i class="fa fa-times-circle mr-1"></i>Error:</strong> ' + err.message;
+        alertBox.innerHTML = '<strong><i class="fa fa-times-circle mr-1"></i>Error:</strong> ' + escapeHtml(err.message || 'Unknown error');
       } finally {
         btn.disabled = false;
       }
@@ -3377,7 +3378,7 @@ module.exports = function createAdminServiceSettingsPage({
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'SMS test failed.');
           testSmsAlert.className = 'alert alert-success mt-3';
-          testSmsAlert.innerHTML = '<strong>✓ SMS Dispatched Successfully!</strong> Status: ' + data.status + '<br><small class="text-muted font-monospace">' + escapeHtml(data.response || '') + '</small>';
+          testSmsAlert.innerHTML = '<strong>✓ SMS Dispatched Successfully!</strong> Status: ' + escapeHtml(data.status || '') + '<br><small class="text-muted font-monospace">' + escapeHtml(data.response || '') + '</small>';
           testSmsAlert.style.display = 'block';
         } catch (err) {
           testSmsAlert.className = 'alert alert-danger mt-3';
@@ -3967,8 +3968,8 @@ module.exports = function createAdminServiceSettingsPage({
           mobile,
           operatorCode,
           provider: 'ezytm',
-          apiUserId: document.getElementById('ezytmApiUserId') ? document.getElementById('ezytmApiUserId').value.trim() : '5100',
-          apiPassword: document.getElementById('ezytmApiPassword') ? document.getElementById('ezytmApiPassword').value.trim() : 'amart@74',
+          apiUserId: document.getElementById('ezytmApiUserId') ? document.getElementById('ezytmApiUserId').value.trim() : '',
+          apiPassword: document.getElementById('ezytmApiPassword') ? document.getElementById('ezytmApiPassword').value.trim() : '',
         };
 
         try {
@@ -4376,7 +4377,7 @@ module.exports = function createAdminServiceSettingsPage({
             const origKb = (comp.originalSize / 1024).toFixed(0);
             const compKb = (comp.compressedSize / 1024).toFixed(0);
             badgeEl.className = 'mt-2 p-2 rounded small text-success bg-light border border-success';
-            badgeEl.innerHTML = '<i class="fa fa-bolt mr-1"></i> <b>Auto-Reduced for Fast Display:</b> ' + origKb + ' KB &rarr; <b>' + compKb + ' KB</b> (' + comp.savingsPct + '% reduction, ' + (comp.width || '') + 'x' + (comp.height || '') + 'px ' + (comp.mime.split('/')[1] || '').toUpperCase() + ')';
+            badgeEl.innerHTML = '<i class="fa fa-bolt mr-1"></i> <b>Auto-Reduced for Fast Display:</b> ' + escapeHtml(origKb) + ' KB &rarr; <b>' + escapeHtml(compKb) + ' KB</b> (' + escapeHtml(comp.savingsPct) + '% reduction, ' + escapeHtml(comp.width || '') + 'x' + escapeHtml(comp.height || '') + 'px ' + escapeHtml((comp.mime.split('/')[1] || '').toUpperCase()) + ')';
           }
         } catch (err) {
           console.error('Compression error:', err);
@@ -5551,9 +5552,12 @@ module.exports = function createAdminServiceSettingsPage({
     }
 
     const operatorCode = String(input.operatorCode || input.opCode || '2').trim();
-    const apiUserId = String(input.apiUserId || input.ezytmApiUserId || '5100').trim();
-    const apiPassword = String(input.apiPassword || input.ezytmApiPassword || 'amart@74').trim();
-    const apiUrl = 'https://planapi.in/api/Mobile/RofferCheck';
+    const apiUserId = String(input.apiUserId || input.ezytmApiUserId || DEFAULT_EZYTM_API_USER_ID || '').trim();
+    const apiPassword = String(input.apiPassword || input.ezytmApiPassword || DEFAULT_EZYTM_API_PASSWORD || '').trim();
+    if (!apiUserId || !apiPassword) {
+      throw httpError('Plan API (EZYTM) credentials (User ID and Password) are required to run R-Offer test.', 400);
+    }
+    const apiUrl = DEFAULT_EZYTM_ROFFER_URL;
 
     try {
       const result = await fetchEzytmRoffer({
@@ -5724,36 +5728,52 @@ module.exports = function createAdminServiceSettingsPage({
     if (input.reset_dashboard_banner) {
       await db.query('UPDATE website_settings SET dashboard_banner_data = NULL, dashboard_banner_mime = NULL, dashboard_banner_url = NULL, updated_at = now() WHERE id = 1');
     } else if (input.dashboard_banner_data_b64) {
-      const buf = Buffer.from(input.dashboard_banner_data_b64, 'base64');
-      const mime = String(input.dashboard_banner_mime || 'image/png').trim();
-      await db.query('UPDATE website_settings SET dashboard_banner_data = $1, dashboard_banner_mime = $2, updated_at = now() WHERE id = 1', [buf, mime]);
+      const parsed = decodeAndValidateUpload({
+        base64Input: input.dashboard_banner_data_b64,
+        allowPdf: false,
+        allowImages: true,
+        maxBytes: 5 * 1024 * 1024,
+      });
+      await db.query('UPDATE website_settings SET dashboard_banner_data = $1, dashboard_banner_mime = $2, updated_at = now() WHERE id = 1', [parsed.buffer, parsed.mime]);
     }
 
     // Handle login side image upload or reset
     if (input.reset_login_side_image) {
       await db.query('UPDATE website_settings SET login_side_image_data = NULL, login_side_image_mime = NULL, updated_at = now() WHERE id = 1');
     } else if (input.login_side_image_data_b64) {
-      const buf = Buffer.from(input.login_side_image_data_b64, 'base64');
-      const mime = String(input.login_side_image_mime || 'image/png').trim();
-      await db.query('UPDATE website_settings SET login_side_image_data = $1, login_side_image_mime = $2, updated_at = now() WHERE id = 1', [buf, mime]);
+      const parsed = decodeAndValidateUpload({
+        base64Input: input.login_side_image_data_b64,
+        allowPdf: false,
+        allowImages: true,
+        maxBytes: 5 * 1024 * 1024,
+      });
+      await db.query('UPDATE website_settings SET login_side_image_data = $1, login_side_image_mime = $2, updated_at = now() WHERE id = 1', [parsed.buffer, parsed.mime]);
     }
 
     // Handle login popup image upload or reset
     if (input.reset_login_popup) {
       await db.query('UPDATE website_settings SET login_popup_image_data = NULL, login_popup_image_mime = NULL, login_popup_enabled = FALSE, updated_at = now() WHERE id = 1');
     } else if (input.login_popup_image_data_b64) {
-      const buf = Buffer.from(input.login_popup_image_data_b64, 'base64');
-      const mime = String(input.login_popup_image_mime || 'image/png').trim();
-      await db.query('UPDATE website_settings SET login_popup_image_data = $1, login_popup_image_mime = $2, login_popup_enabled = TRUE, updated_at = now() WHERE id = 1', [buf, mime]);
+      const parsed = decodeAndValidateUpload({
+        base64Input: input.login_popup_image_data_b64,
+        allowPdf: false,
+        allowImages: true,
+        maxBytes: 5 * 1024 * 1024,
+      });
+      await db.query('UPDATE website_settings SET login_popup_image_data = $1, login_popup_image_mime = $2, login_popup_enabled = TRUE, updated_at = now() WHERE id = 1', [parsed.buffer, parsed.mime]);
     }
 
     // Handle dashboard popup image upload or reset
     if (input.reset_dashboard_popup) {
       await db.query('UPDATE website_settings SET dashboard_popup_image_data = NULL, dashboard_popup_image_mime = NULL, dashboard_popup_enabled = FALSE, updated_at = now() WHERE id = 1');
     } else if (input.dashboard_popup_image_data_b64) {
-      const buf = Buffer.from(input.dashboard_popup_image_data_b64, 'base64');
-      const mime = String(input.dashboard_popup_image_mime || 'image/png').trim();
-      await db.query('UPDATE website_settings SET dashboard_popup_image_data = $1, dashboard_popup_image_mime = $2, dashboard_popup_enabled = TRUE, updated_at = now() WHERE id = 1', [buf, mime]);
+      const parsed = decodeAndValidateUpload({
+        base64Input: input.dashboard_popup_image_data_b64,
+        allowPdf: false,
+        allowImages: true,
+        maxBytes: 5 * 1024 * 1024,
+      });
+      await db.query('UPDATE website_settings SET dashboard_popup_image_data = $1, dashboard_popup_image_mime = $2, dashboard_popup_enabled = TRUE, updated_at = now() WHERE id = 1', [parsed.buffer, parsed.mime]);
     }
 
     invalidateWebsiteCache(db);

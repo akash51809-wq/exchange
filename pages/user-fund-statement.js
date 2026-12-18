@@ -7,11 +7,12 @@ const { addPanelChrome } = require('../lib/panel-chrome');
 module.exports = function createUserFundStatementPage({ db, formatMinorUnits }) {
 
   function getTodayString() {
-    const d = new Date();
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
   }
 
   function formatDateTime(isoString) {
@@ -37,8 +38,10 @@ module.exports = function createUserFundStatementPage({ db, formatMinorUnits }) 
     const navigation = renderUserNavigation().replace('horizontal-mainwrapper container clearfix', 'horizontal-mainwrapper container-fluid px-2 clearfix');
     const today = getTodayString();
 
-    const fromDate = String(searchParams.get('fromDate') || '').trim();
-    const toDate = String(searchParams.get('toDate') || '').trim();
+    const rawFromDate = String(searchParams.get('fromDate') || '').trim();
+    const rawToDate = String(searchParams.get('toDate') || '').trim();
+    const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(rawFromDate) ? rawFromDate : '';
+    const toDate = /^\d{4}-\d{2}-\d{2}$/.test(rawToDate) ? rawToDate : '';
     const typeFilter = String(searchParams.get('type') || '').trim().toLowerCase(); // 'all', 'credit', 'debit'
 
     // Fetch current wallet balance
@@ -48,7 +51,23 @@ module.exports = function createUserFundStatementPage({ db, formatMinorUnits }) 
     );
     const currentBalanceMinor = BigInt(walletRes.rows[0]?.balance_minor || 0);
 
-    // Query all wallet entries for running balance calculation
+    // Query all wallet entries with strictly parameterized date filters
+    const filterClauses = [];
+    const values = [user.id];
+    if (fromDate) {
+      values.push(`${fromDate} 00:00:00+05:30`);
+      filterClauses.push(`AND created_at >= $${values.length}::timestamptz`);
+    }
+    if (toDate) {
+      values.push(`${toDate} 23:59:59.999+05:30`);
+      filterClauses.push(`AND created_at <= $${values.length}::timestamptz`);
+    }
+    if (typeFilter === 'credit') {
+      filterClauses.push(`AND entry_type IN ('credit', 'refund')`);
+    } else if (typeFilter === 'debit') {
+      filterClauses.push(`AND entry_type = 'debit'`);
+    }
+
     const query = `
       WITH running AS (
         SELECT id, wallet_id, user_id, amount_minor, entry_type, reference_type,
@@ -61,15 +80,12 @@ module.exports = function createUserFundStatementPage({ db, formatMinorUnits }) 
       SELECT *
       FROM running
       WHERE 1=1
-      ${fromDate ? `AND created_at >= '${fromDate} 00:00:00+05:30'::timestamptz` : ''}
-      ${toDate ? `AND created_at <= '${toDate} 23:59:59.999+05:30'::timestamptz` : ''}
-      ${typeFilter === 'credit' ? `AND entry_type IN ('credit', 'refund')` : ''}
-      ${typeFilter === 'debit' ? `AND entry_type = 'debit'` : ''}
+      ${filterClauses.join('\n      ')}
       ORDER BY created_at DESC
       LIMIT 250
     `;
 
-    const result = await db.query(query, [user.id]);
+    const result = await db.query(query, values);
 
     let totalCreditMinor = 0n;
     let totalDebitMinor = 0n;

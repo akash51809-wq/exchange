@@ -30,8 +30,10 @@ module.exports = function createAdminInvoicePage({ db, formatMinorUnits, decrypt
     const defaultLast = activeTab === 'buyer-commission'
       ? (() => { const my = getIstMonthYear().split('-'); return { year: my[0], month: my[1] }; })()
       : getLastMonthYear();
-    const selectedYear = String(searchParams.get('year') || defaultLast.year).trim();
-    const selectedMonth = String(searchParams.get('month') || defaultLast.month).trim().padStart(2, '0');
+    const rawYear = String(searchParams.get('year') || '').trim();
+    const rawMonth = String(searchParams.get('month') || '').trim().padStart(2, '0');
+    const selectedYear = /^\d{4}$/.test(rawYear) ? rawYear : String(defaultLast.year);
+    const selectedMonth = /^(0[1-9]|1[0-2])$/.test(rawMonth) ? rawMonth : String(defaultLast.month).padStart(2, '0');
     const selectedMonthYear = `${selectedYear}-${selectedMonth}`;
     const statusFilter = String(searchParams.get('status') || 'all').trim().toLowerCase();
     const search = String(searchParams.get('search') || '').trim();
@@ -569,6 +571,11 @@ module.exports = function createAdminInvoicePage({ db, formatMinorUnits, decrypt
                         <a href="/api/admin/commission-invoices/download?id=${escapeHtml(row.id)}" target="_blank" class="btn btn-sm btn-outline-primary mr-1 font-weight-bold"><i class="fa fa-eye mr-1"></i> View</a>
                         <button type="button" class="btn btn-sm btn-success font-weight-bold btn-approve-buyer-comm" data-id="${escapeHtml(row.id)}" data-gst="₹${formatMinorUnits(heldMinor > 0n ? heldMinor : gstTotal)}"><i class="fa fa-check mr-1"></i> Approve &amp; Release</button>
                       `;
+                    } else if (st === 'approved' && heldMinor > 0n) {
+                      actions = `
+                        <a href="/api/admin/commission-invoices/download?id=${escapeHtml(row.id)}" target="_blank" class="btn btn-sm btn-outline-primary mr-1 font-weight-bold"><i class="fa fa-file-pdf-o mr-1"></i> View</a>
+                        <button type="button" class="btn btn-sm btn-warning text-dark font-weight-bold btn-release-buyer-comm-gst" data-user-id="${escapeHtml(row.user_id)}" data-month="${escapeHtml(row.month_year)}" data-gst="₹${formatMinorUnits(heldMinor)}"><i class="fa fa-unlock mr-1"></i> Release Remaining (₹${formatMinorUnits(heldMinor)})</button>
+                      `;
                     } else if (st === 'approved') {
                       actions = `<a href="/api/admin/commission-invoices/download?id=${escapeHtml(row.id)}" target="_blank" class="btn btn-sm btn-outline-primary font-weight-bold"><i class="fa fa-file-pdf-o mr-1"></i> View</a>`;
                     } else {
@@ -811,20 +818,54 @@ module.exports = function createAdminInvoicePage({ db, formatMinorUnits, decrypt
       });
     }
 
+    document.querySelectorAll('.btn-release-buyer-comm-gst').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const userId = btn.dataset.userId;
+        const month = btn.dataset.month;
+        const gst = btn.dataset.gst;
+        if (!confirm('Release remaining active Buyer P2A GST hold ' + gst + ' for ' + month + ' from Lean Wallet?')) return;
+        btn.disabled = true;
+        try {
+          const res = await fetch('/api/admin/invoices/buyer-commission/release-gst', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ userId, month })
+          });
+          const d = await res.json();
+          if (!res.ok) throw new Error(d.error || 'Failed to release Buyer GST hold.');
+          window.location.reload();
+        } catch (err) {
+          alert('Error: ' + err.message);
+          btn.disabled = false;
+        }
+      });
+    });
+
+    function esc(str) {
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
     // Buyer View Invoice Modal
     document.querySelectorAll('.btn-view-buyer-invoice').forEach(btn => {
       btn.addEventListener('click', () => {
         const inv = JSON.parse(btn.dataset.invoice);
         const modalArea = document.getElementById('buyerInvoicePrintArea');
-        const invoiceNo = 'GST-B-' + (inv.username || 'USR').toUpperCase() + '-' + inv.year + inv.monthYear.split('-')[1];
+        const invoiceNo = 'GST-B-' + (inv.username || 'USR').toUpperCase() + '-' + inv.year + (inv.monthYear || '').split('-')[1];
 
         modalArea.innerHTML = \`
           <div class="border p-4 bg-white" style="border-radius:6px;">
             <div class="d-flex justify-content-between align-items-center border-bottom pb-3 mb-3">
               <div>
                 <h3 class="font-weight-bold text-primary mb-1">TAX INVOICE</h3>
-                <div class="small text-muted font-monospace">Invoice No: <strong>\${invoiceNo}</strong></div>
-                <div class="small text-muted">Billing Month: <strong>\${inv.month} \${inv.year}</strong></div>
+                <div class="small text-muted font-monospace">Invoice No: <strong>\${esc(invoiceNo)}</strong></div>
+                <div class="small text-muted">Billing Month: <strong>\${esc(inv.month)} \${esc(inv.year)}</strong></div>
               </div>
               <div class="text-right">
                 <h4 class="font-weight-bold text-dark mb-0">EXCHANGE PLATFORM</h4>
@@ -837,15 +878,15 @@ module.exports = function createAdminInvoicePage({ db, formatMinorUnits, decrypt
             <div class="row mb-4">
               <div class="col-sm-6">
                 <div class="text-uppercase small font-weight-bold text-muted mb-1">Billed To (Buyer):</div>
-                <h5 class="font-weight-bold text-dark mb-1">\${inv.buyerName}</h5>
-                <div class="small text-muted">User ID: <span class="font-monospace font-weight-bold">\${inv.username}</span></div>
-                \${inv.businessName ? '<div class="small text-muted">Firm: ' + inv.businessName + '</div>' : ''}
-                <div class="small text-muted font-monospace">GSTIN: <strong>\${inv.gstNumber}</strong></div>
+                <h5 class="font-weight-bold text-dark mb-1">\${esc(inv.buyerName)}</h5>
+                <div class="small text-muted">User ID: <span class="font-monospace font-weight-bold">\${esc(inv.username)}</span></div>
+                \${inv.businessName ? '<div class="small text-muted">Firm: ' + esc(inv.businessName) + '</div>' : ''}
+                <div class="small text-muted font-monospace">GSTIN: <strong>\${esc(inv.gstNumber)}</strong></div>
               </div>
               <div class="col-sm-6 text-sm-right mt-3 mt-sm-0">
                 <div class="text-uppercase small font-weight-bold text-muted mb-1">Tax Invoice Details:</div>
-                <div class="small text-muted">Place of Supply: <strong>\${inv.placeOfSupply}</strong></div>
-                <div class="small text-muted">Status: <strong class="text-success">\${inv.status}</strong></div>
+                <div class="small text-muted">Place of Supply: <strong>\${esc(inv.placeOfSupply)}</strong></div>
+                <div class="small text-muted">Status: <strong class="text-success">\${esc(inv.status)}</strong></div>
               </div>
             </div>
 
@@ -868,20 +909,20 @@ module.exports = function createAdminInvoicePage({ db, formatMinorUnits, decrypt
                     <td class="text-center font-monospace">1</td>
                     <td>
                       <strong>Prepaid Wallet Topup / Recharge Stock Advance</strong>
-                      <div class="small text-muted">Month: \${inv.month} \${inv.year}</div>
+                      <div class="small text-muted">Month: \${esc(inv.month)} \${esc(inv.year)}</div>
                     </td>
                     <td class="text-center font-monospace">998599</td>
-                    <td class="text-right font-monospace">₹\${inv.taxable}</td>
-                    <td class="text-right font-monospace">₹\${inv.cgst}</td>
-                    <td class="text-right font-monospace">₹\${inv.sgst}</td>
-                    <td class="text-right font-monospace">₹\${inv.igst}</td>
-                    <td class="text-right font-weight-bold font-monospace text-primary">₹\${inv.invoiceAmount}</td>
+                    <td class="text-right font-monospace">₹\${esc(inv.taxable)}</td>
+                    <td class="text-right font-monospace">₹\${esc(inv.cgst)}</td>
+                    <td class="text-right font-monospace">₹\${esc(inv.sgst)}</td>
+                    <td class="text-right font-monospace">₹\${esc(inv.igst)}</td>
+                    <td class="text-right font-weight-bold font-monospace text-primary">₹\${esc(inv.invoiceAmount)}</td>
                   </tr>
                 </tbody>
                 <tfoot>
                   <tr class="font-weight-bold bg-light">
                     <td colspan="7" class="text-right">Grand Total (Inclusive of GST):</td>
-                    <td class="text-right text-primary font-monospace" style="font-size:15px;">₹\${inv.invoiceAmount}</td>
+                    <td class="text-right text-primary font-monospace" style="font-size:15px;">₹\${esc(inv.invoiceAmount)}</td>
                   </tr>
                 </tfoot>
               </table>

@@ -26,8 +26,10 @@ module.exports = function createAdminComplaintReportPage({ db, formatMinorUnits,
   }
 
   function buildConditions(params) {
-    const fromDate = String(params.get('fromDate') || '').trim();
-    const toDate = String(params.get('toDate') || '').trim();
+    const rawFromDate = String(params.get('fromDate') || '').trim();
+    const rawToDate = String(params.get('toDate') || '').trim();
+    const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(rawFromDate) ? rawFromDate : '';
+    const toDate = /^\d{4}-\d{2}-\d{2}$/.test(rawToDate) ? rawToDate : '';
     const user = String(params.get('user') || params.get('buyer') || '').trim();
     const seller = String(params.get('seller') || '').trim();
     const operatorId = String(params.get('operatorId') || '').trim();
@@ -111,13 +113,22 @@ module.exports = function createAdminComplaintReportPage({ db, formatMinorUnits,
     `;
 
     const result = await db.query(query, filterInfo.values);
-    const fileName = `user_complaints_${filterInfo.fromDate || 'all'}_to_${filterInfo.toDate || 'all'}.csv`;
+    const safeFrom = filterInfo.fromDate || 'all';
+    const safeTo = filterInfo.toDate || 'all';
+    const fileName = `user_complaints_${safeFrom}_to_${safeTo}.csv`.replace(/[^a-z0-9_.-]/gi, '_');
 
     response.writeHead(200, {
       'content-type': 'text/csv; charset=utf-8',
       'content-disposition': `attachment; filename="${fileName}"`,
       'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
     });
+
+    const csvCell = (val) => {
+      let s = String(val ?? '');
+      if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+      return `"${s.replace(/"/g, '""')}"`;
+    };
 
     const csvHeader = [
       'Complaint Code',
@@ -140,7 +151,7 @@ module.exports = function createAdminComplaintReportPage({ db, formatMinorUnits,
       'Resolution Note',
     ].join(',') + '\r\n';
 
-    const lines = [csvHeader];
+    const lines = ['\uFEFF' + csvHeader];
     for (const row of result.rows) {
       let buyerMobile = '';
       if (row.buyer_phone && typeof decryptMobile === 'function') {
@@ -148,24 +159,24 @@ module.exports = function createAdminComplaintReportPage({ db, formatMinorUnits,
       }
 
       const line = [
-        `"${String(row.dispute_code || ('CMP-' + row.order_id.slice(0, 8).toUpperCase())).replace(/"/g, '""')}"`,
-        `"${String(row.order_id).replace(/"/g, '""')}"`,
-        `"${String(row.buyer_username || '').replace(/"/g, '""')}"`,
-        `"${String(row.buyer_name || '').replace(/"/g, '""')}"`,
-        `"${buyerMobile}"`,
-        `"${String(row.buyer_email || '').replace(/"/g, '""')}"`,
-        `"${String(row.seller_username || '').replace(/"/g, '""')}"`,
-        `"${String(row.seller_name || '').replace(/"/g, '""')}"`,
-        `"${String(row.mobile_number || '').replace(/"/g, '""')}"`,
-        `"${String(row.operator_name || '').replace(/"/g, '""')}"`,
-        `"${String(row.circle_name || '').replace(/"/g, '""')}"`,
-        `"${formatMinorUnits(row.amount_minor || 0)}"`,
-        `"${String(row.dispute_reason || '').replace(/"/g, '""')}"`,
-        `"${String(row.dispute_status || '').toUpperCase()}"`,
-        `"${formatDateTime(row.dispute_created_at)}"`,
-        `"${formatDateTime(row.dispute_resolved_at)}"`,
-        `"${String(row.resolved_by_name || row.resolved_by_username || '-').replace(/"/g, '""')}"`,
-        `"${String(row.dispute_resolution_note || '').replace(/"/g, '""')}"`,
+        csvCell(row.dispute_code || ('CMP-' + row.order_id.slice(0, 8).toUpperCase())),
+        csvCell(row.order_id),
+        csvCell(row.buyer_username || ''),
+        csvCell(row.buyer_name || ''),
+        csvCell(buyerMobile),
+        csvCell(row.buyer_email || ''),
+        csvCell(row.seller_username || ''),
+        csvCell(row.seller_name || ''),
+        csvCell(row.mobile_number || ''),
+        csvCell(row.operator_name || ''),
+        csvCell(row.circle_name || ''),
+        csvCell(formatMinorUnits(row.amount_minor || 0)),
+        csvCell(row.dispute_reason || ''),
+        csvCell(String(row.dispute_status || '').toUpperCase()),
+        csvCell(formatDateTime(row.dispute_created_at)),
+        csvCell(formatDateTime(row.dispute_resolved_at)),
+        csvCell(row.resolved_by_name || row.resolved_by_username || '-'),
+        csvCell(row.dispute_resolution_note || ''),
       ].join(',') + '\r\n';
       lines.push(line);
     }

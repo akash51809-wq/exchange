@@ -251,7 +251,7 @@ async function sendWalletTopupRequestPage(user, response) {
               </label>
               <input id="topup-amount" type="number" class="form-control" min="${minFundAmount}" max="10000000" step="0.01" placeholder="${isMinFundEnabled ? `Min ₹${minFundAmount.toFixed(2)}, e.g. ${Math.max(500, Math.ceil(minFundAmount))}` : 'Enter amount manually, e.g. 5000'}" required>
               <div id="topup-amount-words" class="mt-1 small font-weight-bold text-success" style="display:none; background:#f0fdf4; border:1px solid #bbf7d0; padding:4px 8px; border-radius:4px;"></div>
-              ${isMinFundEnabled ? `<small class="form-text text-muted">Minimum fund request limit is <strong>₹${minFundAmount.toFixed(2)}</strong>. Maximum has no limit.</small>` : ''}
+              ${isMinFundEnabled ? `<small class="form-text text-muted">Minimum fund request limit is <strong>₹${minFundAmount.toFixed(2)}</strong>. Maximum ₹1,00,00,000.00 per request.</small>` : ''}
             </div>
             <div class="form-group col-md-12">
               <label for="topup-transaction-id" class="font-weight-bold">UTR / Transaction Reference ID <span class="text-danger">*</span></label>
@@ -313,9 +313,9 @@ form.addEventListener('submit', async function(event) {
   message.textContent = '';
 
   const amountVal = parseFloat(document.getElementById('topup-amount').value);
-  if (isNaN(amountVal) || amountVal <= 0) {
+  if (isNaN(amountVal) || amountVal <= 0 || amountVal > 10000000) {
     message.className = 'mb-0 font-weight-bold text-danger';
-    message.textContent = 'Please enter a valid requested amount.';
+    message.textContent = 'Please enter a valid requested amount (up to ₹1,00,00,000.00).';
     return;
   }
 
@@ -396,6 +396,7 @@ form.addEventListener('submit', async function(event) {
     'x-content-type-options': 'nosniff',
     'x-frame-options': 'DENY',
     'referrer-policy': 'no-referrer',
+    'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
   });
   response.end(await addPanelChrome(fullHtml, { role: 'user', userId: user.id, db, currentPath: '/fund/wallet-topup-request' }));
 }
