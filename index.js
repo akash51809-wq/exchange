@@ -4658,7 +4658,7 @@ async function handleRequest(request, response) {
 
       const callbackRow = row.rows[0];
 
-      // 1. Strict callback authentication: verify per-API callback_token AND callback_ip (if configured)
+      // 1. Strict callback authentication: verify per-API callback_token (no seller IP whitelist required)
       const providedCbToken = String(
         incomingPayload.token || incomingPayload.cb_token || request.headers['x-callback-token'] || '',
       ).trim();
@@ -4668,18 +4668,6 @@ async function handleRequest(request, response) {
         sendJson(response, 403, { error: 'Invalid or missing callback authentication token.' });
         statusCode = 403;
         return;
-      }
-
-      const allowedIp = (callbackRow.callback_ip || '').trim();
-      if (allowedIp) {
-        const ipList = allowedIp.split(',').map((s) => s.replace(/^::ffff:/i, '').trim().toLowerCase()).filter(Boolean);
-        const normClientIp = String(clientIp || '').replace(/^::ffff:/i, '').trim().toLowerCase();
-        if (!ipList.includes(normClientIp)) {
-          console.warn(`[CALLBACK REJECTED] IP ${clientIp} not in whitelist (${allowedIp}) for API ${callbackRow.name}`);
-          sendJson(response, 403, { error: `Callback IP ${clientIp} is not authorized.` });
-          statusCode = 403;
-          return;
-        }
       }
 
       let config = {};
