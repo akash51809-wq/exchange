@@ -3146,6 +3146,19 @@ async function decideFundRequest(request, response, requestId) {
          VALUES ($1, $2, $3, 'credit', 'fund_request', $4, $5)`,
         [wallet.rows[0].id, fundRequest.user_id, fundRequest.amount_minor, fundRequest.id, `fund-request:${fundRequest.id}`],
       );
+      const uGstRes = await client.query('SELECT gst_type, state FROM users WHERE id = $1', [fundRequest.user_id]);
+      if (String(uGstRes.rows[0]?.gst_type || '').toUpperCase() === 'P2A') {
+        const admStateRes = await client.query("SELECT state FROM users WHERE role = 'admin' AND state IS NOT NULL AND state <> '' LIMIT 1");
+        await holdP2aBuyerBillingGst(client, {
+          userId: fundRequest.user_id,
+          orderId: fundRequest.id,
+          billingAmountMinor: fundRequest.amount_minor,
+          createdAt: new Date(),
+          decryptServiceConfig,
+          userState: uGstRes.rows[0]?.state || '',
+          adminState: admStateRes.rows[0]?.state || 'Uttar Pradesh',
+        });
+      }
     }
     const newStatus = input.action === 'approve' ? 'approved' : 'rejected';
     await client.query('UPDATE wallet_fund_requests SET status = $1, reviewed_by = $2, review_note = $3, reviewed_at = now() WHERE id = $4', [newStatus, admin.id, note || null, fundRequest.id]);
@@ -4908,20 +4921,8 @@ async function handleRequest(request, response) {
                 }
               }
 
-              const bMetaRes = await cbClient.query('SELECT gst_type, state, callback_url FROM users WHERE id = $1', [order.user_id]);
+              const bMetaRes = await cbClient.query('SELECT callback_url FROM users WHERE id = $1', [order.user_id]);
               const bMeta = bMetaRes.rows[0] || {};
-              if ((order.gst_type || bMeta.gst_type) === 'P2A') {
-                const admStateRes = await cbClient.query("SELECT state FROM users WHERE role = 'admin' AND state IS NOT NULL AND state <> '' LIMIT 1");
-                await holdP2aBuyerBillingGst(cbClient, {
-                  userId: order.user_id,
-                  orderId: order.id,
-                  billingAmountMinor: order.amount_minor,
-                  createdAt: order.created_at || new Date(),
-                  decryptServiceConfig,
-                  userState: bMeta.state || '',
-                  adminState: admStateRes.rows[0]?.state || 'Uttar Pradesh',
-                });
-              }
 
               await cbClient.query(
                 `UPDATE recharge_orders
@@ -9267,6 +9268,22 @@ async function handleRequest(request, response) {
             "INSERT INTO admin_audit_logs (admin_user_id, action, target_type, target_id, details) VALUES ($1, $2, 'user_wallet', $3, $4)",
             [admin.id, `manual_wallet_${actionType}`, targetUser.id, JSON.stringify({ amountMinor: amountMinor.toString(), remark, prevBal: prevBal.toString(), newBal: newBal.toString() })]
           );
+
+          if (actionType === 'credit' && targetWallet !== 'seller') {
+            const uGstRes = await client.query('SELECT gst_type, state FROM users WHERE id = $1', [targetUser.id]);
+            if (String(uGstRes.rows[0]?.gst_type || '').toUpperCase() === 'P2A') {
+              const admStateRes = await client.query("SELECT state FROM users WHERE role = 'admin' AND state IS NOT NULL AND state <> '' LIMIT 1");
+              await holdP2aBuyerBillingGst(client, {
+                userId: targetUser.id,
+                orderId: refKey,
+                billingAmountMinor: amountMinor,
+                createdAt: new Date(),
+                decryptServiceConfig,
+                userState: uGstRes.rows[0]?.state || '',
+                adminState: admStateRes.rows[0]?.state || 'Uttar Pradesh',
+              });
+            }
+          }
 
           await client.query('COMMIT');
           sendJson(response, 200, {
