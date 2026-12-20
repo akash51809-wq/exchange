@@ -997,7 +997,30 @@ module.exports = function createAdminRechargeReportPage({
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    const limitClause = searchParams.get('download') === 'csv' ? 'LIMIT 2000' : `LIMIT ${Number(filters.limit)}`;
+    const isCsv = searchParams.get('download') === 'csv';
+    const pageSize = Number(filters.limit) || 20;
+    const rawPage = parseInt(searchParams.get('page') || '1', 10);
+    let currentPage = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    let totalRows = 0;
+    let totalPages = 1;
+    let offset = 0;
+
+    if (!isCsv) {
+      const countRes = await db.query(
+        `SELECT COUNT(*)::int AS total
+         FROM recharge_orders r
+         LEFT JOIN users u_buyer ON u_buyer.id = r.user_id
+         LEFT JOIN users u_seller ON u_seller.id = ${FALLBACK_SELLER_UUID_EXPR}
+         ${whereClause}`,
+        values,
+      );
+      totalRows = Number(countRes.rows[0]?.total || 0);
+      totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
+      if (currentPage > totalPages) currentPage = totalPages;
+      offset = (currentPage - 1) * pageSize;
+    }
+
+    const limitClause = isCsv ? 'LIMIT 2000' : `LIMIT ${pageSize} OFFSET ${offset}`;
 
     const query = `
       SELECT r.id, r.user_id, r.seller_user_id, r.mobile_number, r.mobile_ciphertext,
@@ -1020,28 +1043,59 @@ module.exports = function createAdminRechargeReportPage({
     const result = await db.query(query, values);
 
     // CSV Download
-    if (searchParams.get('download') === 'csv') {
+    if (isCsv) {
       return streamCsv(result.rows, response, 'recharge-report');
     }
 
-    // KPI Counters
-    let successCount = 0;
-    let pendingCount = 0;
-    let failedCount = 0;
-    let totalAmtMinor = 0n;
-    let successAmtMinor = 0n;
+    // Today's Full-Day Summary Stats (IST) across all orders
+    const todayRes = await db.query(`
+      SELECT
+        COUNT(*)::int AS total_count,
+        COALESCE(SUM(amount_minor), 0) AS total_minor,
+        COUNT(*) FILTER (WHERE status = 'successful')::int AS success_count,
+        COALESCE(SUM(amount_minor) FILTER (WHERE status = 'successful'), 0) AS success_minor,
+        COUNT(*) FILTER (WHERE status IN ('pending', 'processing'))::int AS pending_count,
+        COALESCE(SUM(amount_minor) FILTER (WHERE status IN ('pending', 'processing')), 0) AS pending_minor,
+        COUNT(*) FILTER (WHERE status = 'failed')::int AS failed_count,
+        COALESCE(SUM(amount_minor) FILTER (WHERE status = 'failed'), 0) AS failed_minor
+      FROM recharge_orders
+      WHERE timezone('Asia/Kolkata', COALESCE(request_received_at, created_at))::date = timezone('Asia/Kolkata', now())::date
+    `);
+    const tRow = todayRes.rows[0] || {};
+    const todayTotalCount = Number(tRow.total_count || 0);
+    const totalAmtMinor = BigInt(tRow.total_minor || '0');
+    const successCount = Number(tRow.success_count || 0);
+    const successAmtMinor = BigInt(tRow.success_minor || '0');
+    const pendingCount = Number(tRow.pending_count || 0);
+    const pendingAmtMinor = BigInt(tRow.pending_minor || '0');
+    const failedCount = Number(tRow.failed_count || 0);
+    const failedAmtMinor = BigInt(tRow.failed_minor || '0');
 
-    for (const row of result.rows) {
-      const amtMinor = BigInt(row.amount_minor || '0');
-      totalAmtMinor += amtMinor;
-      if (row.status === 'successful') {
-        successCount++;
-        successAmtMinor += amtMinor;
-      } else if (row.status === 'pending' || row.status === 'processing') {
-        pendingCount++;
-      } else if (row.status === 'failed') {
-        failedCount++;
+    const buildPageUrl = (p) => {
+      const pParams = new URLSearchParams(searchParams);
+      pParams.delete('download');
+      pParams.set('page', String(p));
+      return `/admin/reports/recharge-report?${pParams.toString()}`;
+    };
+    const startIdx = totalRows === 0 ? 0 : offset + 1;
+    const endIdx = Math.min(offset + result.rowCount, totalRows);
+    const pageStart = Math.max(1, currentPage - 2);
+    const pageEnd = Math.min(totalPages, currentPage + 2);
+    let pageLinksHtml = '';
+    if (totalPages > 1) {
+      pageLinksHtml += `<li class="page-item ${currentPage <= 1 ? 'disabled' : ''}"><a class="page-link" href="${currentPage <= 1 ? '#' : buildPageUrl(currentPage - 1)}">Prev</a></li>`;
+      if (pageStart > 1) {
+        pageLinksHtml += `<li class="page-item"><a class="page-link" href="${buildPageUrl(1)}">1</a></li>`;
+        if (pageStart > 2) pageLinksHtml += `<li class="page-item disabled"><span class="page-link">...</span></li>`;
       }
+      for (let p = pageStart; p <= pageEnd; p++) {
+        pageLinksHtml += `<li class="page-item ${p === currentPage ? 'active' : ''}"><a class="page-link" href="${buildPageUrl(p)}">${p}</a></li>`;
+      }
+      if (pageEnd < totalPages) {
+        if (pageEnd < totalPages - 1) pageLinksHtml += `<li class="page-item disabled"><span class="page-link">...</span></li>`;
+        pageLinksHtml += `<li class="page-item"><a class="page-link" href="${buildPageUrl(totalPages)}">${totalPages}</a></li>`;
+      }
+      pageLinksHtml += `<li class="page-item ${currentPage >= totalPages ? 'disabled' : ''}"><a class="page-link" href="${currentPage >= totalPages ? '#' : buildPageUrl(currentPage + 1)}">Next</a></li>`;
     }
 
     const tableRows = renderTableRows(result.rows);
@@ -1089,30 +1143,30 @@ module.exports = function createAdminRechargeReportPage({
             </div>
           </div>
 
-          <!-- Summary Stats -->
+          <!-- Summary Stats (Today Full Day IST) -->
           <div class="row mb-3">
             <div class="col-6 col-md-3 mb-2">
               <div class="summary-card border-left border-primary" style="border-left-width: 4px !important;">
-                <h6>Total Transactions</h6>
-                <h4 class="text-primary">${result.rowCount} <small class="text-muted" style="font-size:13px;">(₹${(Number(totalAmtMinor)/100).toFixed(2)})</small></h4>
+                <h6>Today Total Txns</h6>
+                <h4 class="text-primary">${todayTotalCount} <small class="text-muted" style="font-size:13px;">(₹${(Number(totalAmtMinor)/100).toFixed(2)})</small></h4>
               </div>
             </div>
             <div class="col-6 col-md-3 mb-2">
               <div class="summary-card border-left border-success" style="border-left-width: 4px !important;">
-                <h6>Successful Volume</h6>
+                <h6>Today Success</h6>
                 <h4 class="text-success">${successCount} <small class="text-muted" style="font-size:13px;">(₹${(Number(successAmtMinor)/100).toFixed(2)})</small></h4>
               </div>
             </div>
             <div class="col-6 col-md-3 mb-2">
               <div class="summary-card border-left border-warning" style="border-left-width: 4px !important;">
-                <h6>Pending Orders</h6>
-                <h4 class="text-warning">${pendingCount}</h4>
+                <h6>Today Pending</h6>
+                <h4 class="text-warning">${pendingCount} <small class="text-muted" style="font-size:13px;">(₹${(Number(pendingAmtMinor)/100).toFixed(2)})</small></h4>
               </div>
             </div>
             <div class="col-6 col-md-3 mb-2">
               <div class="summary-card border-left border-danger" style="border-left-width: 4px !important;">
-                <h6>Failed Orders</h6>
-                <h4 class="text-danger">${failedCount}</h4>
+                <h6>Today Failed</h6>
+                <h4 class="text-danger">${failedCount} <small class="text-muted" style="font-size:13px;">(₹${(Number(failedAmtMinor)/100).toFixed(2)})</small></h4>
               </div>
             </div>
           </div>
@@ -1214,6 +1268,10 @@ module.exports = function createAdminRechargeReportPage({
                   </tbody>
                 </table>
               </div>
+              <div class="d-flex flex-wrap justify-content-between align-items-center px-3 py-2 border-top bg-light">
+                <small class="text-muted font-weight-bold">Showing ${startIdx}–${endIdx} of ${totalRows} records (Page ${currentPage} of ${totalPages})</small>
+                ${totalPages > 1 ? `<nav><ul class="pagination pagination-sm mb-0">${pageLinksHtml}</ul></nav>` : ''}
+              </div>
             </div>
           </div>
 
@@ -1308,7 +1366,30 @@ module.exports = function createAdminRechargeReportPage({
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    const limitClause = searchParams.get('download') === 'csv' ? 'LIMIT 2000' : `LIMIT ${Number(filters.limit)}`;
+    const isCsv = searchParams.get('download') === 'csv';
+    const pageSize = Number(filters.limit) || 20;
+    const rawPage = parseInt(searchParams.get('page') || '1', 10);
+    let currentPage = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    let totalRows = 0;
+    let totalPages = 1;
+    let offset = 0;
+
+    if (!isCsv) {
+      const countRes = await db.query(
+        `SELECT COUNT(*)::int AS total
+         FROM recharge_orders r
+         LEFT JOIN users u_buyer ON u_buyer.id = r.user_id
+         LEFT JOIN users u_seller ON u_seller.id = ${FALLBACK_SELLER_UUID_EXPR}
+         ${whereClause}`,
+        values,
+      );
+      totalRows = Number(countRes.rows[0]?.total || 0);
+      totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
+      if (currentPage > totalPages) currentPage = totalPages;
+      offset = (currentPage - 1) * pageSize;
+    }
+
+    const limitClause = isCsv ? 'LIMIT 2000' : `LIMIT ${pageSize} OFFSET ${offset}`;
 
     const query = `
       SELECT r.id, r.user_id, r.seller_user_id, r.mobile_number, r.mobile_ciphertext,
@@ -1511,6 +1592,10 @@ module.exports = function createAdminRechargeReportPage({
                   </tbody>
                 </table>
               </div>
+              <div class="d-flex flex-wrap justify-content-between align-items-center px-3 py-2 border-top bg-light">
+                <small class="text-muted font-weight-bold">Showing ${startIdx}–${endIdx} of ${totalRows} records (Page ${currentPage} of ${totalPages})</small>
+                ${totalPages > 1 ? `<nav><ul class="pagination pagination-sm mb-0">${pageLinksHtml}</ul></nav>` : ''}
+              </div>
             </div>
           </div>
 
@@ -1698,6 +1783,10 @@ module.exports = function createAdminRechargeReportPage({
                     ${tableRows}
                   </tbody>
                 </table>
+              </div>
+              <div class="d-flex flex-wrap justify-content-between align-items-center px-3 py-2 border-top bg-light">
+                <small class="text-muted font-weight-bold">Showing ${startIdx}–${endIdx} of ${totalRows} records (Page ${currentPage} of ${totalPages})</small>
+                ${totalPages > 1 ? `<nav><ul class="pagination pagination-sm mb-0">${pageLinksHtml}</ul></nav>` : ''}
               </div>
             </div>
           </div>
