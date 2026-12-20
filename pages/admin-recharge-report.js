@@ -217,8 +217,13 @@ module.exports = function createAdminRechargeReportPage({
             ` : '<span class="badge badge-light border text-muted" style="font-size:9.5px;">Direct / None</span>'}
           </td>
           <td>
-            <span class="font-weight-bold text-dark d-block text-truncate" style="max-width:105px;" title="${escapeHtml(row.operator_name || '')}">${escapeHtml(row.operator_name || row.operator_code || '-')}</span>
-            <small class="text-muted d-block text-truncate" style="max-width:105px;">${escapeHtml(row.circle_name || 'All')}</small>
+            <div class="d-flex align-items-center">
+              ${row.operator_id ? `<img src="/api/operator-logo/${escapeHtml(row.operator_id)}" alt="" style="width:20px;height:20px;object-fit:contain;border-radius:4px;margin-right:5px;flex-shrink:0;" onerror="this.style.display='none'">` : ''}
+              <div style="min-width:0;">
+                <span class="font-weight-bold text-dark d-block text-truncate" style="max-width:95px;" title="${escapeHtml(row.operator_name || '')}">${escapeHtml(row.operator_name || row.operator_code || '-')}</span>
+                <small class="text-muted d-block text-truncate" style="max-width:95px;">${escapeHtml(row.circle_name || 'All')}</small>
+              </div>
+            </div>
             ${operatorLookupHtml}
           </td>
           <td>

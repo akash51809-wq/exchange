@@ -199,7 +199,7 @@ module.exports = function createUserBuyerPurchaseTxnPage({ db, formatMinorUnits,
         <tr>
           <td class="text-center font-weight-bold text-muted">${index + 1}</td>
           <td class="font-monospace font-weight-bold text-primary" style="font-size:11px;word-break:break-all;min-width:220px;" title="${escapeHtml(row.id)}">${escapeHtml(row.id)}</td>
-          <td><strong class="text-dark">${escapeHtml(row.operator_name || row.operator_code || 'Operator')}</strong></td>
+          <td><div class="d-flex align-items-center">${row.operator_id ? `<img src="/api/operator-logo/${escapeHtml(row.operator_id)}" alt="" style="width:20px;height:20px;object-fit:contain;border-radius:4px;margin-right:6px;flex-shrink:0;" onerror="this.style.display='none'">` : ''}<strong class="text-dark">${escapeHtml(row.operator_name || row.operator_code || 'Operator')}</strong></div></td>
           <td><span class="badge badge-light border text-dark">${escapeHtml(row.circle_name || 'All')}</span></td>
           <td class="font-monospace font-weight-bold text-dark">${escapeHtml(mobile)}</td>
           <td class="text-center"><span class="badge ${row.with_gst ? 'badge-primary' : 'badge-secondary'}">${row.with_gst ? 'With GST' : 'No GST'}</span></td>
