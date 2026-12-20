@@ -127,20 +127,25 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
         }
       }
     } catch (_) {}
-    let maxConsecFails = 0;
+    const consecFailRows = [];
     try {
       const cfRes = await db.query(
-        `SELECT COUNT(*)::int AS cnt
-         FROM recharge_orders
-         WHERE seller_user_id = $1
-           AND LOWER(status) = 'failed'
-           AND created_at > COALESCE(
-             (SELECT MAX(created_at) FROM recharge_orders WHERE seller_user_id = $1 AND LOWER(status) = 'successful'),
-             '1970-01-01'::timestamptz
-           )`,
+        `WITH last_ok AS (
+           SELECT operator_id, COALESCE(circle_name, 'All') AS circle_name, MAX(created_at) AS ok_at
+           FROM recharge_orders
+           WHERE seller_user_id = $1 AND LOWER(status) = 'successful'
+           GROUP BY operator_id, COALESCE(circle_name, 'All')
+         )
+         SELECT r.operator_id, COALESCE(r.circle_name, 'All') AS circle_name, COUNT(*)::int AS cnt
+         FROM recharge_orders r
+         LEFT JOIN last_ok lo ON lo.operator_id = r.operator_id AND lo.circle_name = COALESCE(r.circle_name, 'All')
+         WHERE r.seller_user_id = $1
+           AND LOWER(r.status) = 'failed'
+           AND r.created_at > COALESCE(lo.ok_at, '1970-01-01'::timestamptz)
+         GROUP BY r.operator_id, COALESCE(r.circle_name, 'All')`,
         [user.id]
       );
-      maxConsecFails = Number(cfRes.rows[0]?.cnt || 0);
+      for (const r of cfRes.rows || []) consecFailRows.push(r);
     } catch (_) {}
     const pendingApis = (sellerApis.rows || []).filter(a => !a.is_admin_approved || a.approval_status === 'waiting');
     const inactiveApis = (sellerApis.rows || []).filter(a => a.is_admin_approved && !a.is_active);
@@ -220,8 +225,14 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
       const approved = isBlockedByAdmin
         ? '<span class="sm-badge pending" style="background:#fee2e2;color:#dc2626;" title="Admin has disabled this margin"><i class="fa fa-ban mr-1"></i>Disabled by Admin</span>'
         : '<span class="sm-badge approved"><i class="fa fa-check mr-1"></i>Approved</span>';
+      const rowCircleLower = String(row.circle_name || 'All').toLowerCase();
+      const rowFails = consecFailRows.reduce((sum, cf) => {
+        if (String(cf.operator_id) !== String(row.operator_id)) return sum;
+        if (rowCircleLower !== 'all' && String(cf.circle_name || 'All').toLowerCase() !== rowCircleLower) return sum;
+        return sum + Number(cf.cnt || 0);
+      }, 0);
       const failCounterHtml = failThreshold > 0
-        ? `<div style="font-size:10px;line-height:1.2;margin-top:3px;font-weight:700;color:${maxConsecFails > 0 ? '#dc2626' : '#64748b'};">${maxConsecFails} / ${failThreshold} consecutive failures</div>`
+        ? `<div style="font-size:10px;line-height:1.2;margin-top:3px;font-weight:700;color:${rowFails > 0 ? '#dc2626' : '#64748b'};">${rowFails} / ${failThreshold} consecutive failures</div>`
         : '';
       const toggle = (isBlockedByAdmin
         ? `<label class="sm-switch" style="opacity:0.55;cursor:not-allowed;" title="Admin has turned this margin OFF. Only Admin can turn it ON."><input type="checkbox" data-active="${row.id}" data-admin-blocked="true"${row.is_active ? ' checked' : ''} disabled><span class="sm-slider" style="background:#dc2626;"></span></label><small class="sm-toggle-label" style="color:#dc2626;font-weight:700;">Locked Off</small>`
