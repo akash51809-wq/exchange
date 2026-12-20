@@ -1781,10 +1781,6 @@ module.exports = function createAdminRechargeReportPage({
                   </tbody>
                 </table>
               </div>
-              <div class="d-flex flex-wrap justify-content-between align-items-center px-3 py-2 border-top bg-light">
-                <small class="text-muted font-weight-bold">Showing ${startIdx}–${endIdx} of ${totalRows} records (Page ${currentPage} of ${totalPages})</small>
-                ${totalPages > 1 ? `<nav><ul class="pagination pagination-sm mb-0">${pageLinksHtml}</ul></nav>` : ''}
-              </div>
             </div>
           </div>
 
