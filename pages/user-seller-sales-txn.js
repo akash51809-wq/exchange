@@ -222,7 +222,7 @@ module.exports = function createUserSellerSalesTxnPage({ db, formatMinorUnits, d
             </div>
           </td>
           <td>
-            <div class="d-flex align-items-center">${row.operator_id ? `<img src="/api/operator-logo/${escapeHtml(row.operator_id)}" alt="" style="width:20px;height:20px;object-fit:contain;border-radius:4px;margin-right:6px;flex-shrink:0;" onerror="this.style.display='none'">` : ''}<strong class="text-dark">${escapeHtml(row.operator_name || row.operator_code || 'Operator')}</strong></div>
+            <div class="d-flex align-items-center">${row.operator_id ? `<img src="/api/operator-logo/${escapeHtml(row.operator_id)}" alt="" style="width:32px;height:32px;object-fit:contain;border-radius:4px;margin-right:7px;flex-shrink:0;" onerror="this.style.display='none'">` : ''}<strong class="text-dark">${escapeHtml(row.operator_name || row.operator_code || 'Operator')}</strong></div>
           </td>
           <td><span class="badge badge-light border text-dark">${escapeHtml(row.circle_name || 'All')}</span></td>
           <td class="font-monospace font-weight-bold text-dark">${escapeHtml(mobile)}</td>
