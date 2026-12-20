@@ -3,7 +3,6 @@
 const { escapeHtml } = require('../lib/page-utils');
 const { renderUserNavigation } = require('../config/user-panel-menu');
 const { addPanelChrome } = require('../lib/panel-chrome');
-const { getAdminGeneralSettings } = require('../lib/seller-api-rules');
 
 const CIRCLES = [
   'All', 'Andhra Pradesh', 'Assam', 'Bihar & Jharkhand', 'Chennai', 'Delhi', 'Gujarat',
@@ -116,10 +115,18 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
       "SELECT id, name, short_name, is_active, is_admin_approved, approval_status, auto_disabled_reason, COALESCE(consecutive_failures, 0) AS consecutive_failures FROM seller_api_settings WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at ASC",
       [user.id]
     );
-    const genSettings = await getAdminGeneralSettings(db).catch(() => ({ apiDisableFailTxnEnabled: true, apiDisableFailTxnCount: 5 }));
-    const failThreshold = genSettings && genSettings.apiDisableFailTxnEnabled !== false
-      ? Math.max(1, parseInt(genSettings.apiDisableFailTxnCount || 5, 10))
-      : 0;
+    let failThreshold = 5;
+    try {
+      const genRow = await db.query("SELECT config_ciphertext FROM admin_service_settings WHERE service_key = 'general' LIMIT 1");
+      if (genRow.rowCount > 0 && genRow.rows[0]?.config_ciphertext && typeof decryptServiceConfig === 'function') {
+        const cfg = decryptServiceConfig(genRow.rows[0].config_ciphertext);
+        if (cfg && cfg.apiDisableFailTxnEnabled === false) {
+          failThreshold = 0;
+        } else if (cfg && cfg.apiDisableFailTxnCount) {
+          failThreshold = Math.max(1, parseInt(cfg.apiDisableFailTxnCount, 10) || 5);
+        }
+      }
+    } catch (_) {}
     const maxConsecFails = (sellerApis.rows || []).reduce((mx, a) => Math.max(mx, Number(a.consecutive_failures || 0)), 0);
     const pendingApis = (sellerApis.rows || []).filter(a => !a.is_admin_approved || a.approval_status === 'waiting');
     const inactiveApis = (sellerApis.rows || []).filter(a => a.is_admin_approved && !a.is_active);
