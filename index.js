@@ -4996,7 +4996,21 @@ async function handleRequest(request, response) {
 
     // Buyer WebService API Endpoints (Recharge, Status, Balance, Dispute, Operators, Operator Lookup)
     if (url.pathname === '/webservices/api/recharge') {
-      await handleBuyerRecharge(request, response, url);
+      if (isShuttingDown) {
+        sendJson(response, 503, {
+          status: 'FAILURE',
+          errorcode: '503',
+          message: 'Server is restarting, please retry in a few seconds.',
+        });
+        statusCode = 503;
+        return;
+      }
+      activeBuyerRecharges++;
+      try {
+        await handleBuyerRecharge(request, response, url);
+      } finally {
+        activeBuyerRecharges = Math.max(0, activeBuyerRecharges - 1);
+      }
       return;
     }
     if (url.pathname === '/webservices/api/status' || url.pathname === '/webservices/api/statusByRefId') {
@@ -10268,18 +10282,32 @@ async function startServer() {
 }
 void startServer();
 
+let isShuttingDown = false;
+let activeBuyerRecharges = 0;
+
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
-    console.log(`${signal} received; server shutting down gracefully.`);
-    server.close((error) => {
-      if (error) {
-        console.error('Error shutting down server:', error);
-        process.exitCode = 1;
+    isShuttingDown = true;
+    console.log(`${signal} received; rejecting new recharges and draining ${activeBuyerRecharges} active recharge(s)...`);
+    const shutdownStart = Date.now();
+    const finishShutdown = () => {
+      server.close((error) => {
+        if (error) {
+          console.error('Error shutting down server:', error);
+          process.exitCode = 1;
+        }
+        void db.end();
+      });
+      setTimeout(() => server.closeAllConnections(), 2_000).unref();
+    };
+    const waitDrain = () => {
+      if (activeBuyerRecharges <= 0 || Date.now() - shutdownStart >= 25_000) {
+        finishShutdown();
+      } else {
+        setTimeout(waitDrain, 200);
       }
-      void db.end();
-    });
-    // Prevent shutdown hangs from long-lived connections.
-    setTimeout(() => server.closeAllConnections(), 5_000).unref();
+    };
+    waitDrain();
   });
 }
 
