@@ -58,25 +58,29 @@ module.exports = function createAdminDashboardPage({
       pendingCountsRes,
       operatorSummaryRes,
       recentSellerApiRes,
+      userStatsRes,
+      topSellersRes,
+      topBuyersRes,
     ] = await Promise.all([
       // 1+7. Combined Recharge Orders Metrics (All-time Pending + Today Stats in 1 scan)
       db.query(`
         SELECT
-          COUNT(*) FILTER (WHERE UPPER(status) IN ('PENDING', 'IN_PROCESS'))::int AS pending_recharge_count,
-          COALESCE(SUM(amount_minor) FILTER (WHERE UPPER(status) IN ('PENDING', 'IN_PROCESS')), 0)::bigint AS pending_recharge_amount_minor,
+          COUNT(*) FILTER (WHERE LOWER(status) IN ('pending', 'processing'))::int AS pending_recharge_count,
+          COALESCE(SUM(amount_minor) FILTER (WHERE LOWER(status) IN ('pending', 'processing')), 0)::bigint AS pending_recharge_amount_minor,
           COUNT(*) FILTER (WHERE created_at >= $1 AND created_at <= $2)::int AS total_txns,
           COALESCE(SUM(amount_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2), 0)::bigint AS total_volume_minor,
-          COUNT(*) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND UPPER(status) = 'SUCCESS')::int AS success_txns,
-          COALESCE(SUM(amount_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND UPPER(status) = 'SUCCESS'), 0)::bigint AS success_volume_minor,
-          COUNT(*) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND UPPER(status) IN ('PENDING', 'IN_PROCESS'))::int AS pending_txns,
-          COALESCE(SUM(amount_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND UPPER(status) IN ('PENDING', 'IN_PROCESS')), 0)::bigint AS pending_volume_minor,
-          COUNT(*) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND UPPER(status) = 'FAILED')::int AS failed_txns,
-          COALESCE(SUM(amount_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND UPPER(status) = 'FAILED'), 0)::bigint AS failed_volume_minor,
-          COALESCE(SUM(cost_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND UPPER(status) = 'SUCCESS'), 0)::bigint AS purchase_cost_minor,
-          COALESCE(SUM(margin_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND UPPER(status) = 'SUCCESS'), 0)::bigint AS purchase_margin_minor,
-          COUNT(DISTINCT user_id) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND UPPER(status) = 'SUCCESS')::int AS active_buyers
+          COUNT(*) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND LOWER(status) = 'successful')::int AS success_txns,
+          COALESCE(SUM(amount_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND LOWER(status) = 'successful'), 0)::bigint AS success_volume_minor,
+          COUNT(*) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND LOWER(status) IN ('pending', 'processing'))::int AS pending_txns,
+          COALESCE(SUM(amount_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND LOWER(status) IN ('pending', 'processing')), 0)::bigint AS pending_volume_minor,
+          COUNT(*) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND LOWER(status) = 'failed')::int AS failed_txns,
+          COALESCE(SUM(amount_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND LOWER(status) = 'failed'), 0)::bigint AS failed_volume_minor,
+          COALESCE(SUM(cost_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND LOWER(status) = 'successful'), 0)::bigint AS purchase_cost_minor,
+          COALESCE(SUM(margin_minor) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND LOWER(status) = 'successful'), 0)::bigint AS purchase_margin_minor,
+          COALESCE(SUM(GREATEST(0, COALESCE(seller_margin_minor, 0) - COALESCE(margin_minor, 0))) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND LOWER(status) = 'successful'), 0)::bigint AS admin_earning_minor,
+          COUNT(DISTINCT user_id) FILTER (WHERE created_at >= $1 AND created_at <= $2 AND LOWER(status) = 'successful')::int AS active_buyers
         FROM recharge_orders
-        WHERE created_at >= $1 OR UPPER(status) IN ('PENDING', 'IN_PROCESS')
+        WHERE created_at >= $1 OR LOWER(status) IN ('pending', 'processing')
       `, [startOfDay, endOfDay]).catch(() => ({ rows: [{}] })),
 
       // 2. Pending Complaint / Dispute
@@ -158,6 +162,34 @@ module.exports = function createAdminDashboardPage({
           ir.created_at DESC
         LIMIT 5
       `).catch(() => ({ rows: [] })),
+      db.query(`
+        SELECT
+          COUNT(*) FILTER (WHERE role = 'user' AND deleted_at IS NULL)::int AS total_users,
+          COUNT(*) FILTER (WHERE role = 'user' AND deleted_at IS NULL AND status = 'active')::int AS active_users
+        FROM users
+      `).catch(() => ({ rows: [{ total_users: 0, active_users: 0 }] })),
+      db.query(`
+        SELECT u.username, u.name,
+               COUNT(r.id)::int AS txn_count,
+               COALESCE(SUM(r.amount_minor), 0)::bigint AS txn_volume_minor
+        FROM recharge_orders r
+        JOIN users u ON u.id = r.seller_user_id
+        WHERE r.created_at >= $1 AND r.created_at <= $2 AND LOWER(r.status) = 'successful'
+        GROUP BY u.id, u.username, u.name
+        ORDER BY txn_volume_minor DESC
+        LIMIT 10
+      `, [startOfDay, endOfDay]).catch(() => ({ rows: [] })),
+      db.query(`
+        SELECT u.username, u.name,
+               COUNT(r.id)::int AS txn_count,
+               COALESCE(SUM(r.amount_minor), 0)::bigint AS txn_volume_minor
+        FROM recharge_orders r
+        JOIN users u ON u.id = r.user_id
+        WHERE r.created_at >= $1 AND r.created_at <= $2 AND LOWER(r.status) = 'successful'
+        GROUP BY u.id, u.username, u.name
+        ORDER BY txn_volume_minor DESC
+        LIMIT 10
+      `, [startOfDay, endOfDay]).catch(() => ({ rows: [] })),
     ]);
 
     // Data extraction
@@ -770,8 +802,8 @@ module.exports = function createAdminDashboardPage({
               </div>
               <div class="core-pill-row">
                 <span class="core-mini-pill text-success" title="Successful recharges"><i class="fa fa-check-circle"></i> Success: <b>${successTxns}</b> (₹${formatRupeesFromMinor(successVolMinor)})</span>
-                <span class="core-mini-pill text-warning" title="Pending recharges"><i class="fa fa-clock-o"></i> Pending: <b>${pendingTxns}</b></span>
-                <span class="core-mini-pill text-danger" title="Failed recharges"><i class="fa fa-times-circle"></i> Failed: <b>${failedTxns}</b></span>
+                <span class="core-mini-pill text-warning" title="Pending recharges"><i class="fa fa-clock-o"></i> Pending: <b>${pendingTxns}</b> (₹${formatRupeesFromMinor(pendingVolMinor)})</span>
+                <span class="core-mini-pill text-danger" title="Failed recharges"><i class="fa fa-times-circle"></i> Failed: <b>${failedTxns}</b> (₹${formatRupeesFromMinor(failedVolMinor)})</span>
               </div>
             </div>
 
@@ -814,6 +846,34 @@ module.exports = function createAdminDashboardPage({
                 <span class="core-mini-pill text-success"><i class="fa fa-check"></i> Paid: <b>${processedRedeemCount}</b></span>
                 <span class="core-mini-pill text-warning"><i class="fa fa-hourglass-half"></i> Pending: <b>${pendingRedeemCount}</b></span>
                 <span class="core-mini-pill text-danger"><i class="fa fa-ban"></i> Rejected: <b>${rejectedRedeemCount}</b></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2b. ADMIN EARNING & USER BASE STRIP -->
+          <div class="row mb-2" style="margin-left:-4px;margin-right:-4px;">
+            <div class="col-md-6 mb-2" style="padding-left:4px;padding-right:4px;">
+              <div class="core-card" style="background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 100%);color:#fff;border:none;">
+                <div class="d-flex justify-content-between align-items-center">
+                  <div>
+                    <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#93c5fd;"><i class="fa fa-trophy mr-1"></i> Admin Today Earning</div>
+                    <div style="font-size:24px;font-weight:800;line-height:1.2;margin-top:2px;">₹${formatRupeesFromMinor(rechargeRow.admin_earning_minor || 0)}</div>
+                    <small style="color:#cbd5e1;">Live margin difference earned on today's ${successTxns} successful txns</small>
+                  </div>
+                  <a href="/admin/reports/admin-earning" class="btn btn-sm btn-light font-weight-bold" style="border-radius:20px;font-size:11px;">Earning Report &rarr;</a>
+                </div>
+              </div>
+            </div>
+            <div class="col-md-6 mb-2" style="padding-left:4px;padding-right:4px;">
+              <div class="core-card" style="background:linear-gradient(135deg,#064e3b 0%,#047857 100%);color:#fff;border:none;">
+                <div class="d-flex justify-content-between align-items-center">
+                  <div>
+                    <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:#a7f3d0;"><i class="fa fa-users mr-1"></i> Total / Active Users</div>
+                    <div style="font-size:24px;font-weight:800;line-height:1.2;margin-top:2px;">${Number(userStatsRes.rows[0]?.active_users || 0).toLocaleString('en-IN')} <span style="font-size:14px;font-weight:600;color:#d1fae5;">Active / ${Number(userStatsRes.rows[0]?.total_users || 0).toLocaleString('en-IN')} Total</span></div>
+                    <small style="color:#d1fae5;">Today Active Buyers: ${activeBuyers}</small>
+                  </div>
+                  <a href="/admin/users" class="btn btn-sm btn-light font-weight-bold" style="border-radius:20px;font-size:11px;">Manage Users &rarr;</a>
+                </div>
               </div>
             </div>
           </div>
@@ -899,6 +959,56 @@ module.exports = function createAdminDashboardPage({
                   </tr>
                 </tfoot>` : ''}
               </table>
+            </div>
+          </div>
+
+          <!-- 4. TOP 10 SELLERS & TOP 10 BUYERS (TODAY) -->
+          <div class="row mt-2" style="margin-left:-4px;margin-right:-4px;">
+            <div class="col-md-6 mb-2" style="padding-left:4px;padding-right:4px;">
+              <div class="operator-card">
+                <div class="operator-header">
+                  <h3 class="operator-title text-primary"><i class="fa fa-arrow-circle-up"></i> Top 10 Sellers (Today)</h3>
+                  <span class="badge badge-light border text-muted">Success Volume</span>
+                </div>
+                <div class="table-responsive">
+                  <table class="table table-compact table-hover">
+                    <thead><tr><th>#</th><th>Seller</th><th class="text-right">Hits</th><th class="text-right">Today Amount</th></tr></thead>
+                    <tbody>
+                      ${topSellersRes.rows.length ? topSellersRes.rows.map((s, idx) => `
+                        <tr>
+                          <td><span class="badge badge-light border">${idx + 1}</span></td>
+                          <td><strong>${escapeHtml(s.name || s.username)}</strong> <small class="text-muted">@${escapeHtml(s.username)}</small></td>
+                          <td class="text-right font-weight-bold">${Number(s.txn_count || 0)}</td>
+                          <td class="text-right font-weight-bold text-success">₹${formatRupeesFromMinor(s.txn_volume_minor || 0)}</td>
+                        </tr>
+                      `).join('') : '<tr><td colspan="4" class="text-center text-muted py-3">No seller transactions today</td></tr>'}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+            <div class="col-md-6 mb-2" style="padding-left:4px;padding-right:4px;">
+              <div class="operator-card">
+                <div class="operator-header">
+                  <h3 class="operator-title text-success"><i class="fa fa-arrow-circle-down"></i> Top 10 Buyers (Today)</h3>
+                  <span class="badge badge-light border text-muted">Success Volume</span>
+                </div>
+                <div class="table-responsive">
+                  <table class="table table-compact table-hover">
+                    <thead><tr><th>#</th><th>Buyer</th><th class="text-right">Hits</th><th class="text-right">Today Amount</th></tr></thead>
+                    <tbody>
+                      ${topBuyersRes.rows.length ? topBuyersRes.rows.map((b, idx) => `
+                        <tr>
+                          <td><span class="badge badge-light border">${idx + 1}</span></td>
+                          <td><strong>${escapeHtml(b.name || b.username)}</strong> <small class="text-muted">@${escapeHtml(b.username)}</small></td>
+                          <td class="text-right font-weight-bold">${Number(b.txn_count || 0)}</td>
+                          <td class="text-right font-weight-bold text-primary">₹${formatRupeesFromMinor(b.txn_volume_minor || 0)}</td>
+                        </tr>
+                      `).join('') : '<tr><td colspan="4" class="text-center text-muted py-3">No buyer transactions today</td></tr>'}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             </div>
           </div>
 
