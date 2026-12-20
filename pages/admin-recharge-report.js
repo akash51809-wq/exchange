@@ -179,7 +179,7 @@ module.exports = function createAdminRechargeReportPage({
 
       return `
         <tr data-order-id="${row.id}">
-          <td class="text-center font-weight-bold text-muted">${Math.max(1, (Number.isFinite(Number(startSn)) ? Number(startSn) : rows.length) - index)}</td>
+          <td class="text-center font-weight-bold text-muted">${Math.max(1, ((startSn !== null && startSn !== undefined && Number.isFinite(Number(startSn))) ? Number(startSn) : rows.length) - index)}</td>
           <td>
             <div class="d-flex align-items-center">
               <span class="badge badge-light border text-monospace font-weight-bold py-1 px-1" style="font-size:10.5px;letter-spacing:0.3px;" title="${row.id}">
