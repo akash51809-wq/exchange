@@ -1719,7 +1719,10 @@ function checkSameOrigin(request) {
   if (secFetchSite === 'cross-site') {
     throw httpError('Cross-site request blocked.', 403);
   }
-  if (origin) {
+  if (secFetchSite === 'same-origin') {
+    return;
+  }
+  if (origin && origin !== 'null') {
     try {
       const originHost = new URL(origin).host;
       if (!allowedHosts.has(originHost)) {
