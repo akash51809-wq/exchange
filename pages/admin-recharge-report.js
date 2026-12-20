@@ -94,7 +94,7 @@ module.exports = function createAdminRechargeReportPage({
   /**
    * Helper to format table rows HTML
    */
-  function renderTableRows(rows) {
+  function renderTableRows(rows, startSn = null) {
     if (!rows || rows.length === 0) {
       return '<tr><td colspan="12" class="text-center py-5 text-muted font-weight-bold">No recharge transactions found.</td></tr>';
     }
@@ -179,7 +179,7 @@ module.exports = function createAdminRechargeReportPage({
 
       return `
         <tr data-order-id="${row.id}">
-          <td class="text-center font-weight-bold text-muted">${index + 1}</td>
+          <td class="text-center font-weight-bold text-muted">${Math.max(1, (Number.isFinite(Number(startSn)) ? Number(startSn) : rows.length) - index)}</td>
           <td>
             <div class="d-flex align-items-center">
               <span class="badge badge-light border text-monospace font-weight-bold py-1 px-1" style="font-size:10.5px;letter-spacing:0.3px;" title="${row.id}">
