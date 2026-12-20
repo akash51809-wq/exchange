@@ -1713,12 +1713,20 @@ function checkSameOrigin(request) {
   const referer = request.headers.referer;
   const secFetchSite = String(request.headers['sec-fetch-site'] || '').trim().toLowerCase();
   const host = String(request.headers.host || '').trim();
+  const fwdHost = String(request.headers['x-forwarded-host'] || '').split(',')[0].trim();
+  const allowedHosts = new Set([host, fwdHost].filter(Boolean));
 
   if (secFetchSite === 'cross-site') {
     throw httpError('Cross-site request blocked.', 403);
   }
   if (origin) {
-    if (origin !== `http://${host}` && origin !== `https://${host}`) {
+    try {
+      const originHost = new URL(origin).host;
+      if (!allowedHosts.has(originHost)) {
+        throw httpError('This request was not allowed.', 403);
+      }
+    } catch (err) {
+      if (err && err.statusCode === 403) throw err;
       throw httpError('This request was not allowed.', 403);
     }
     return;
@@ -1726,7 +1734,7 @@ function checkSameOrigin(request) {
   if (referer) {
     try {
       const refUrl = new URL(referer);
-      if (refUrl.host !== host) {
+      if (!allowedHosts.has(refUrl.host)) {
         throw httpError('This request was not allowed.', 403);
       }
     } catch (err) {
