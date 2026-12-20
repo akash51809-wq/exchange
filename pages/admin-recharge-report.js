@@ -1026,7 +1026,7 @@ module.exports = function createAdminRechargeReportPage({
 
     const query = `
       SELECT r.id, r.user_id, r.seller_user_id, r.mobile_number, r.mobile_ciphertext,
-             r.operator_name, r.operator_code, r.circle_name, r.amount_minor, r.margin_minor,
+             r.operator_id, r.operator_name, r.operator_code, r.circle_name, r.amount_minor, r.margin_minor,
              r.cost_minor, r.seller_margin_minor, r.buyer_margin_percent, r.seller_margin_percent,
              r.status, r.idempotency_key, r.provider_reference,
              r.response_payload, r.with_gst, r.dispute_status, r.dispute_reason, r.dispute_resolution_note,
@@ -1395,7 +1395,7 @@ module.exports = function createAdminRechargeReportPage({
 
     const query = `
       SELECT r.id, r.user_id, r.seller_user_id, r.mobile_number, r.mobile_ciphertext,
-             r.operator_name, r.operator_code, r.circle_name, r.amount_minor, r.margin_minor,
+             r.operator_id, r.operator_name, r.operator_code, r.circle_name, r.amount_minor, r.margin_minor,
              r.cost_minor, r.seller_margin_minor, r.buyer_margin_percent, r.seller_margin_percent,
              r.status, r.idempotency_key, r.provider_reference,
              r.response_payload, r.with_gst, r.dispute_status, r.dispute_reason, r.dispute_resolution_note,
@@ -1629,7 +1629,7 @@ module.exports = function createAdminRechargeReportPage({
   async function sendAdminLiveRechargeReportPage(admin, response, searchParams) {
     const query = `
       SELECT r.id, r.user_id, r.seller_user_id, r.mobile_number, r.mobile_ciphertext,
-             r.operator_name, r.operator_code, r.circle_name, r.amount_minor, r.margin_minor,
+             r.operator_id, r.operator_name, r.operator_code, r.circle_name, r.amount_minor, r.margin_minor,
              r.cost_minor, r.seller_margin_minor, r.buyer_margin_percent, r.seller_margin_percent,
              r.status, r.idempotency_key, r.provider_reference,
              r.response_payload, r.with_gst, r.dispute_status, r.dispute_reason, r.dispute_resolution_note,
@@ -1816,7 +1816,7 @@ module.exports = function createAdminRechargeReportPage({
   async function handleGetLiveRechargeData(request, response) {
     const query = `
       SELECT r.id, r.user_id, r.seller_user_id, r.mobile_number, r.mobile_ciphertext,
-             r.operator_name, r.operator_code, r.circle_name, r.amount_minor, r.margin_minor,
+             r.operator_id, r.operator_name, r.operator_code, r.circle_name, r.amount_minor, r.margin_minor,
              r.cost_minor, r.seller_margin_minor, r.buyer_margin_percent, r.seller_margin_percent,
              r.status, r.idempotency_key, r.provider_reference,
              r.response_payload, r.with_gst, r.dispute_status, r.dispute_reason, r.dispute_resolution_note,
@@ -2467,7 +2467,7 @@ module.exports = function createAdminRechargeReportPage({
 
     const orderRes = await db.query(
       `SELECT r.id, r.user_id, r.seller_user_id, r.mobile_number, r.mobile_ciphertext,
-              r.operator_name, r.operator_code, r.circle_name, r.amount_minor, r.margin_minor,
+              r.operator_id, r.operator_name, r.operator_code, r.circle_name, r.amount_minor, r.margin_minor,
               r.cost_minor, r.seller_margin_minor, r.status, r.idempotency_key, r.provider_reference,
               r.response_payload, r.with_gst, r.dispute_status, r.dispute_reason, r.dispute_resolution_note,
               r.dispute_created_at, r.dispute_resolved_at,
