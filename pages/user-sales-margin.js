@@ -112,7 +112,7 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
     if (filters.active && !['on', 'off'].includes(filters.active)) filters.active = '';
     const operators = await db.query("SELECT id, operator_name, service_type, operator_code, minimum_margin_percent, maximum_margin_percent FROM operator_definitions WHERE status='active' AND deleted_at IS NULL ORDER BY service_type, operator_name");
     const sellerApis = await db.query(
-      "SELECT id, name, short_name, is_active, is_admin_approved, approval_status, auto_disabled_reason, COALESCE(consecutive_failures, 0) AS consecutive_failures FROM seller_api_settings WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at ASC",
+      "SELECT id, name, short_name, is_active, is_admin_approved, approval_status, auto_disabled_reason FROM seller_api_settings WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at ASC",
       [user.id]
     );
     let failThreshold = 5;
@@ -127,7 +127,21 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
         }
       }
     } catch (_) {}
-    const maxConsecFails = (sellerApis.rows || []).reduce((mx, a) => Math.max(mx, Number(a.consecutive_failures || 0)), 0);
+    let maxConsecFails = 0;
+    try {
+      const cfRes = await db.query(
+        `SELECT COUNT(*)::int AS cnt
+         FROM recharge_orders
+         WHERE seller_user_id = $1
+           AND LOWER(status) = 'failed'
+           AND created_at > COALESCE(
+             (SELECT MAX(created_at) FROM recharge_orders WHERE seller_user_id = $1 AND LOWER(status) = 'successful'),
+             '1970-01-01'::timestamptz
+           )`,
+        [user.id]
+      );
+      maxConsecFails = Number(cfRes.rows[0]?.cnt || 0);
+    } catch (_) {}
     const pendingApis = (sellerApis.rows || []).filter(a => !a.is_admin_approved || a.approval_status === 'waiting');
     const inactiveApis = (sellerApis.rows || []).filter(a => a.is_admin_approved && !a.is_active);
     const pendingApiNames = pendingApis.map(a => a.name);
