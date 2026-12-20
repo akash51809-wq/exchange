@@ -163,21 +163,18 @@ module.exports = function createAdminRechargeReportPage({
         const detMsg = String(operatorLookup.message || '').trim();
         const detRaw = String(operatorLookup.rawResponse || '').trim();
         const isLookupOk = operatorLookup.ok !== false && Boolean(detOp && detOp.toLowerCase() !== 'unknown');
-        const summaryText = isLookupOk
-          ? `${shortBrand}: ${detOp}${detCircle && detCircle !== 'All' ? ` / ${detCircle}` : ''}`
-          : `${shortBrand}: ${detMsg || operatorLookup.status || 'Lookup Failed'}`;
-        const tooltipText = detRaw
-          ? `${rawBrand} Response: ${detRaw}`
-          : `${rawBrand} (${operatorLookup.status || (isLookupOk ? 'SUCCESS' : 'FAILED')}): ${detOp || '-'} / ${detCircle || '-'} ${detMsg ? `- ${detMsg}` : ''}`;
-        const pillStyle = isLookupOk
-          ? 'font-size:9px;max-width:140px;background:#f0f9ff;border:1px solid #bae6fd;color:#0369a1;'
-          : 'font-size:9px;max-width:140px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;';
-        operatorLookupHtml = `<div class="mt-1">
-          <span class="badge d-inline-block text-truncate font-weight-bold px-1 py-0" style="${pillStyle}" title="${escapeHtml(tooltipText)}">
-            ${escapeHtml(summaryText)}
-          </span>
-          ${detRaw ? `<small class="text-muted text-monospace d-block text-truncate" style="font-size:8.5px;max-width:140px;" title="${escapeHtml(detRaw)}">${escapeHtml(detRaw)}</small>` : ''}
-        </div>`;
+        if (isLookupOk) {
+          const summaryText = `${shortBrand}: ${detOp}${detCircle && detCircle !== 'All' ? ` / ${detCircle}` : ''}`;
+          const tooltipText = detRaw
+            ? `${rawBrand} Response: ${detRaw}`
+            : `${rawBrand} (SUCCESS): ${detOp || '-'} / ${detCircle || '-'}`;
+          const pillStyle = 'font-size:9px;max-width:140px;background:#f0f9ff;border:1px solid #bae6fd;color:#0369a1;';
+          operatorLookupHtml = `<div class="mt-1">
+            <span class="badge d-inline-block text-truncate font-weight-bold px-1 py-0" style="${pillStyle}" title="${escapeHtml(tooltipText)}">
+              ${escapeHtml(summaryText)}
+            </span>
+          </div>`;
+        }
       }
 
       return `

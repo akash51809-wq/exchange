@@ -1631,7 +1631,7 @@ module.exports = function createAdminServiceSettingsPage({
                             <tr>
                               <td class="text-center font-weight-bold text-muted align-middle">2</td>
                               <td class="align-middle">
-                                <strong class="text-dark d-block">ERS</strong>
+                                <strong class="text-dark d-block">ERS PLAN</strong>
                                 <small class="text-muted">OperatorFetchNew</small>
                               </td>
                               <td class="align-middle">
@@ -1655,26 +1655,6 @@ module.exports = function createAdminServiceSettingsPage({
                     </div>
                   </div>
 
-                  <!-- Specification Callout -->
-                  <div class="alert alert-info py-2 px-3 mb-3 border">
-                    <div class="d-flex align-items-start">
-                      <i class="fa fa-info-circle text-primary fa-lg mr-2 mt-1"></i>
-                      <div class="w-100">
-                        <strong>Plan API Integration &amp; Backend Endpoint Specifications:</strong>
-                        <div class="mt-2 font-monospace small bg-white p-2 rounded border text-dark">
-                          <div><strong>1. EZYTM Check Circle:</strong> <code>https://planapi.in/api/Mobile/OperatorFetchNew?ApiUserID=[ApiUserID]&amp;ApiPassword=[ApiPassword]&amp;Mobileno=[Mobileno]</code></div>
-                          <div class="mt-1"><strong>2. EZYTM Check R-Offer:</strong> <code>https://planapi.in/api/Mobile/RofferCheck?apimember_id=[apimember_id]&amp;api_password=[api_password]&amp;operator_code=[OpCode]&amp;mobile_no=[mobile_no]</code></div>
-                          <div class="mt-1"><strong>3. ERS Operator &amp; Circle:</strong> <code>https://services.easyrechargesolution.com/api/Mobile/OperatorFetchNew?ApiUserID=[ApiUserID]&amp;token=[Token]&amp;Mobileno=[Mobileno]</code></div>
-                        </div>
-
-                        <div class="mt-2 text-dark small">
-                          <i class="fa fa-arrow-circle-right text-success mr-1"></i>
-                          <strong>Configuration Note:</strong> EZYTM aur ERS dono ke URLs backend se automatically configured hain. Oopar list ya niche dropdown se apna <strong>Provider (EZYTM ya ERS)</strong> aur credentials save karein. Recharge Report me Operator ke niche Plan API ka response bhi dikhega.
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
                   <!-- Provider & Credentials Form (No URL fields shown) -->
                   <form id="planApiForm" class="bg-light p-3 rounded border mb-4">
                     <h6 class="font-weight-bold text-dark mb-3">
@@ -1688,7 +1668,7 @@ module.exports = function createAdminServiceSettingsPage({
                         </label>
                         <select id="planApiProvider" class="form-control font-weight-bold" required>
                           <option value="ezytm" selected>Plan API (EZYTM)</option>
-                          <option value="ers">ERS</option>
+                          <option value="ers">ERS PLAN</option>
                         </select>
                         <small class="form-text text-muted">Select active Plan API provider (Plan API (EZYTM) or ERS) for live Operator &amp; Circle lookup</small>
                       </div>
