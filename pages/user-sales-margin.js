@@ -3,6 +3,7 @@
 const { escapeHtml } = require('../lib/page-utils');
 const { renderUserNavigation } = require('../config/user-panel-menu');
 const { addPanelChrome } = require('../lib/panel-chrome');
+const { getAdminGeneralSettings } = require('../lib/seller-api-rules');
 
 const CIRCLES = [
   'All', 'Andhra Pradesh', 'Assam', 'Bihar & Jharkhand', 'Chennai', 'Delhi', 'Gujarat',
@@ -112,9 +113,14 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
     if (filters.active && !['on', 'off'].includes(filters.active)) filters.active = '';
     const operators = await db.query("SELECT id, operator_name, service_type, operator_code, minimum_margin_percent, maximum_margin_percent FROM operator_definitions WHERE status='active' AND deleted_at IS NULL ORDER BY service_type, operator_name");
     const sellerApis = await db.query(
-      "SELECT id, name, short_name, is_active, is_admin_approved, approval_status, auto_disabled_reason FROM seller_api_settings WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at ASC",
+      "SELECT id, name, short_name, is_active, is_admin_approved, approval_status, auto_disabled_reason, COALESCE(consecutive_failures, 0) AS consecutive_failures FROM seller_api_settings WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at ASC",
       [user.id]
     );
+    const genSettings = await getAdminGeneralSettings(db).catch(() => ({ apiDisableFailTxnEnabled: true, apiDisableFailTxnCount: 5 }));
+    const failThreshold = genSettings && genSettings.apiDisableFailTxnEnabled !== false
+      ? Math.max(1, parseInt(genSettings.apiDisableFailTxnCount || 5, 10))
+      : 0;
+    const maxConsecFails = (sellerApis.rows || []).reduce((mx, a) => Math.max(mx, Number(a.consecutive_failures || 0)), 0);
     const pendingApis = (sellerApis.rows || []).filter(a => !a.is_admin_approved || a.approval_status === 'waiting');
     const inactiveApis = (sellerApis.rows || []).filter(a => a.is_admin_approved && !a.is_active);
     const pendingApiNames = pendingApis.map(a => a.name);
@@ -193,9 +199,12 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
       const approved = isBlockedByAdmin
         ? '<span class="sm-badge pending" style="background:#fee2e2;color:#dc2626;" title="Admin has disabled this margin"><i class="fa fa-ban mr-1"></i>Disabled by Admin</span>'
         : '<span class="sm-badge approved"><i class="fa fa-check mr-1"></i>Approved</span>';
-      const toggle = isBlockedByAdmin
+      const failCounterHtml = failThreshold > 0
+        ? `<div style="font-size:10px;line-height:1.2;margin-top:3px;font-weight:700;color:${maxConsecFails > 0 ? '#dc2626' : '#64748b'};">${maxConsecFails} / ${failThreshold} consecutive failures</div>`
+        : '';
+      const toggle = (isBlockedByAdmin
         ? `<label class="sm-switch" style="opacity:0.55;cursor:not-allowed;" title="Admin has turned this margin OFF. Only Admin can turn it ON."><input type="checkbox" data-active="${row.id}" data-admin-blocked="true"${row.is_active ? ' checked' : ''} disabled><span class="sm-slider" style="background:#dc2626;"></span></label><small class="sm-toggle-label" style="color:#dc2626;font-weight:700;">Locked Off</small>`
-        : `<label class="sm-switch" title="${row.is_active ? 'Setting On' : 'Setting Off'}"><input type="checkbox" data-active="${row.id}"${row.is_active ? ' checked' : ''}><span class="sm-slider"></span></label><small class="sm-toggle-label ${row.is_active ? 'on' : ''}">${row.is_active ? 'On' : 'Off'}</small>`;
+        : `<label class="sm-switch" title="${row.is_active ? 'Setting On' : 'Setting Off'}"><input type="checkbox" data-active="${row.id}"${row.is_active ? ' checked' : ''}><span class="sm-slider"></span></label><small class="sm-toggle-label ${row.is_active ? 'on' : ''}">${row.is_active ? 'On' : 'Off'}</small>`) + failCounterHtml;
       const encoded = escapeHtml(JSON.stringify(margin));
       const limitTotal = BigInt(row.limit_minor || '0');
       const limitUsed = BigInt(row.limit_used_minor || '0');
