@@ -12,7 +12,7 @@ const CIRCLES = [
 ];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getSession, readJson, checkSameOrigin, httpError, sendJson, allowRate }) {
+module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getSession, readJson, checkSameOrigin, httpError, sendJson, allowRate, decryptServiceConfig }) {
   function requireUser(request) {
     return getSession(request).then((user) => {
       if (!user) throw httpError('Login required.', 401);
@@ -231,8 +231,9 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
         if (rowCircleLower !== 'all' && String(cf.circle_name || 'All').toLowerCase() !== rowCircleLower) return sum;
         return sum + Number(cf.cnt || 0);
       }, 0);
+      const displayFails = failThreshold > 0 ? Math.min(rowFails, failThreshold) : rowFails;
       const failCounterHtml = failThreshold > 0
-        ? `<div style="font-size:10px;line-height:1.2;margin-top:3px;font-weight:700;color:${rowFails > 0 ? '#dc2626' : '#64748b'};">${rowFails} / ${failThreshold} consecutive failures</div>`
+        ? `<div style="font-size:10px;line-height:1.2;margin-top:3px;font-weight:700;color:${displayFails > 0 ? '#dc2626' : '#64748b'};">${displayFails} / ${failThreshold} consecutive failures</div>`
         : '';
       const toggle = (isBlockedByAdmin
         ? `<label class="sm-switch" style="opacity:0.55;cursor:not-allowed;" title="Admin has turned this margin OFF. Only Admin can turn it ON."><input type="checkbox" data-active="${row.id}" data-admin-blocked="true"${row.is_active ? ' checked' : ''} disabled><span class="sm-slider" style="background:#dc2626;"></span></label><small class="sm-toggle-label" style="color:#dc2626;font-weight:700;">Locked Off</small>`

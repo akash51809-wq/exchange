@@ -256,7 +256,7 @@ const {
   updateSellerMargin,
   setSellerMarginActive,
   deleteSellerMargin,
-} = createUserSalesMarginPage({ db, formatMinorUnits, getSession, readJson, checkSameOrigin, httpError, sendJson, allowRate });
+} = createUserSalesMarginPage({ db, formatMinorUnits, getSession, readJson, checkSameOrigin, httpError, sendJson, allowRate, decryptServiceConfig });
 const {
   sendUserBuyerMarginPage,
   createBuyerMargin,
