@@ -1695,73 +1695,11 @@ module.exports = function createAdminRechargeReportPage({
 <body>
   <div class="page">
     <div class="page-main">
-      ${navigation}
-      
       <main class="main-content">
-        <div class="container-fluid px-3 py-3">
+        <div class="container-fluid px-2 py-2">
 
-          <!-- Live Top Banner (No Filter Form) -->
-          <div class="live-top-banner">
-            <div>
-              <div class="d-flex align-items-center mb-1">
-                <span class="badge badge-success px-3 py-1 font-weight-bold pulse-badge mr-2" id="livePulseBadge" style="background:#10b981;font-size:12px;border-radius:20px;">
-                  <span class="spinner-grow spinner-grow-sm mr-1" role="status" style="width:7px;height:7px;"></span> LIVE STREAM
-                </span>
-                <h4 class="mb-0 font-weight-bold text-white">Live Recharge Report</h4>
-              </div>
-              <p class="text-white-50 mb-0 small">
-                Live real-time transaction board auto-refreshing every 10 seconds (Real-time Transaction Feed).
-              </p>
-            </div>
-            <div class="d-flex align-items-center flex-wrap" style="gap: 10px;">
-              <div class="bg-dark px-3 py-2 rounded border border-secondary text-white small d-flex align-items-center">
-                <i class="fa fa-refresh fa-spin text-warning mr-2"></i> Auto-refresh in: <strong id="autoRefreshCountdown" class="text-warning ml-1" style="font-size:14px;">10s</strong>
-              </div>
-              <div class="bg-dark px-3 py-2 rounded border border-secondary text-white small d-flex align-items-center">
-                <i class="fa fa-clock-o text-info mr-2"></i> Updated: <span id="liveLastUpdated" class="text-light ml-1 font-weight-bold">${nowTime}</span>
-              </div>
-              <button type="button" id="btnManualRefresh" class="btn btn-sm btn-primary font-weight-bold shadow-sm px-3">
-                <i class="fa fa-refresh mr-1"></i> Refresh Now
-              </button>
-            </div>
-          </div>
-
-          <!-- Summary Stats for Today -->
-          <div class="row mb-3">
-            <div class="col-6 col-md-3 mb-2">
-              <div class="summary-card border-left border-primary" style="border-left-width: 4px !important;">
-                <h6>Total Today Txns</h6>
-                <h4 class="text-primary" id="kpiTotalCount">${stats.total_count || 0} <small class="text-muted" style="font-size:13px;">(₹${(Number(stats.total_minor || 0)/100).toFixed(2)})</small></h4>
-              </div>
-            </div>
-            <div class="col-6 col-md-3 mb-2">
-              <div class="summary-card border-left border-success" style="border-left-width: 4px !important;">
-                <h6>Successful Today</h6>
-                <h4 class="text-success" id="kpiSuccessCount">${stats.success_count || 0} <small class="text-muted" style="font-size:13px;">(₹${(Number(stats.success_minor || 0)/100).toFixed(2)})</small></h4>
-              </div>
-            </div>
-            <div class="col-6 col-md-3 mb-2">
-              <div class="summary-card border-left border-warning" style="border-left-width: 4px !important;">
-                <h6>Pending Orders</h6>
-                <h4 class="text-warning" id="kpiPendingCount">${stats.pending_count || 0}</h4>
-              </div>
-            </div>
-            <div class="col-6 col-md-3 mb-2">
-              <div class="summary-card border-left border-danger" style="border-left-width: 4px !important;">
-                <h6>Failed Today</h6>
-                <h4 class="text-danger" id="kpiFailedCount">${stats.failed_count || 0}</h4>
-              </div>
-            </div>
-          </div>
-
-          <!-- Live Table Card (Direct Table, No Filter) -->
+          <!-- Live Table Card (Full-Screen Table Only, No Menu/Banner/Summary) -->
           <div class="card shadow-sm border-0">
-            <div class="card-header bg-white py-3 border-bottom d-flex justify-content-between align-items-center">
-              <h6 class="mb-0 font-weight-bold text-dark">
-                <i class="fa fa-bolt text-warning mr-1"></i> Latest Incoming Recharges (Latest 50 Feed)
-              </h6>
-              <span class="badge badge-light border text-muted px-2 py-1 small">Automatic Live Polling: Active</span>
-            </div>
             <div class="card-body p-0">
               <div class="table-responsive">
                 <table class="table table-bordered table-hover table-striped table-recharge mb-0">
@@ -1796,6 +1734,7 @@ module.exports = function createAdminRechargeReportPage({
 
   ${renderModalsHtml()}
   ${renderScriptsHtml({ isLive: true })}
+  <script>setInterval(function(){ if (!document.querySelector('.modal.show')) window.location.reload(); }, 10000);</script>
 </body>
 </html>`;
 
@@ -1807,7 +1746,7 @@ module.exports = function createAdminRechargeReportPage({
       'referrer-policy': 'no-referrer',
       'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
     });
-    response.end(await addPanelChrome(html, { role: 'admin', currentPath: '/admin/reports/live-recharge' }));
+    response.end(html);
   }
 
   /**
