@@ -35,6 +35,14 @@ module.exports = function createAdminLeanWalletPage({ db, formatMinorUnits, read
   }
 
   async function sendAdminLeanWalletPage(admin, response, searchParams = new URLSearchParams()) {
+    const defaultMonth = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+    }).format(new Date()).slice(0, 7);
+    const rawMonth = String(searchParams.get('month') || defaultMonth).trim();
+    const monthFilter = rawMonth === 'all' ? 'all' : (/^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : defaultMonth);
+    const selectedUserId = String(searchParams.get('userId') || '').trim();
     const statusFilter = String(searchParams.get('status') || 'active').trim().toLowerCase();
     const typeFilter = String(searchParams.get('type') || 'all').trim().toLowerCase();
     const search = String(searchParams.get('search') || '').trim().slice(0, 80);
@@ -55,6 +63,12 @@ module.exports = function createAdminLeanWalletPage({ db, formatMinorUnits, read
       hConds.push(`l.hold_type = ${hAdd(typeFilter)}`);
     } else if (typeFilter === 'dispute' || typeFilter === 'refund_penalty') {
       hConds.push('FALSE');
+    }
+    if (monthFilter !== 'all') {
+      hConds.push(`COALESCE(NULLIF(l.month_year, ''), to_char(timezone('Asia/Kolkata', l.created_at), 'YYYY-MM')) = ${hAdd(monthFilter)}`);
+    }
+    if (selectedUserId && /^[0-9a-f-]{36}$/i.test(selectedUserId)) {
+      hConds.push(`l.user_id = ${hAdd(selectedUserId)}`);
     }
     if (search) {
       const sPat = hAdd(`%${search}%`);
@@ -89,6 +103,12 @@ module.exports = function createAdminLeanWalletPage({ db, formatMinorUnits, read
       sConds.push(`l.lien_type = ${sAdd(typeFilter)}`);
     } else if (typeFilter !== 'all') {
       sConds.push('FALSE');
+    }
+    if (monthFilter !== 'all') {
+      sConds.push(`to_char(timezone('Asia/Kolkata', l.created_at), 'YYYY-MM') = ${sAdd(monthFilter)}`);
+    }
+    if (selectedUserId && /^[0-9a-f-]{36}$/i.test(selectedUserId)) {
+      sConds.push(`l.seller_user_id = ${sAdd(selectedUserId)}`);
     }
     if (search) {
       const sPat = sAdd(`%${search}%`);
@@ -142,6 +162,45 @@ module.exports = function createAdminLeanWalletPage({ db, formatMinorUnits, read
     const userOptions = usersRes.rows.map((u) =>
       `<option value="${u.id}">${escapeHtml(u.name || u.username)} (@${escapeHtml(u.username)})${u.gst_type ? ` [${u.gst_type}]` : ''}</option>`
     ).join('');
+
+    const userMap = new Map();
+    for (const r of filtered) {
+      const uid = String(r.user_id);
+      if (!userMap.has(uid)) {
+        userMap.set(uid, {
+          userId: uid,
+          username: r.username,
+          userName: r.user_name,
+          gstType: r.gst_type || 'P2A',
+          totalMinor: 0n,
+          activeMinor: 0n,
+          count: 0,
+        });
+      }
+      const uEntry = userMap.get(uid);
+      const amt = BigInt(r.amount_minor || 0);
+      uEntry.totalMinor += amt;
+      if (r.status === 'active') uEntry.activeMinor += amt;
+      uEntry.count += 1;
+    }
+    const userSummaryList = Array.from(userMap.values()).sort((a, b) => (b.activeMinor > a.activeMinor ? 1 : b.activeMinor < a.activeMinor ? -1 : 0));
+    const userSummaryRowsHtml = userSummaryList.map((u, idx) => {
+      const detailUrl = `/admin/payment/lean-wallet?month=${encodeURIComponent(monthFilter)}&status=${encodeURIComponent(statusFilter)}&type=${encodeURIComponent(typeFilter)}&userId=${encodeURIComponent(u.userId)}`;
+      return `
+        <tr>
+          <td class="text-center text-muted font-weight-bold">${idx + 1}</td>
+          <td>
+            <a href="${detailUrl}" class="font-weight-bold text-primary">${escapeHtml(u.userName || u.username)}</a>
+            <small class="text-muted d-block">@${escapeHtml(u.username)} <span class="badge badge-light border">${escapeHtml(u.gstType)}</span></small>
+          </td>
+          <td class="text-center font-weight-bold">${u.count}</td>
+          <td class="text-right font-weight-bold text-danger">₹${formatMinorUnits(u.activeMinor)}</td>
+          <td class="text-right font-weight-bold text-dark">₹${formatMinorUnits(u.totalMinor)}</td>
+          <td class="text-center">
+            <a href="${detailUrl}" class="btn btn-xs btn-outline-primary font-weight-bold">View Details &rarr;</a>
+          </td>
+        </tr>`;
+    }).join('');
 
     const rowsHtml = filtered.map((r, i) => {
       const isActive = r.status === 'active';
@@ -222,7 +281,8 @@ module.exports = function createAdminLeanWalletPage({ db, formatMinorUnits, read
       <div class="card shadow-sm border-0 mb-3">
         <div class="card-body py-2 px-3">
           <form method="GET" action="/admin/payment/lean-wallet" class="form-inline flex-wrap" style="gap:10px;">
-            <input type="text" name="search" class="form-control form-control-sm" placeholder="Username / Name / Month..." value="${escapeHtml(search)}">
+            <input type="month" name="month" class="form-control form-control-sm" value="${monthFilter === 'all' ? '' : escapeHtml(monthFilter)}" title="Select Month">
+            <input type="text" name="search" class="form-control form-control-sm" placeholder="Username / Name..." value="${escapeHtml(search)}">
             <select name="type" class="form-control form-control-sm">
               <option value="all"${typeFilter === 'all' ? ' selected' : ''}>All Categories</option>
               <option value="p2a_seller_gst"${typeFilter === 'p2a_seller_gst' ? ' selected' : ''}>P2A Seller GST</option>
@@ -239,9 +299,41 @@ module.exports = function createAdminLeanWalletPage({ db, formatMinorUnits, read
             </select>
             <button type="submit" class="btn btn-sm btn-primary font-weight-bold">Filter</button>
             <a href="/admin/payment/lean-wallet" class="btn btn-sm btn-outline-secondary">Reset</a>
+            <a href="/admin/payment/lean-wallet?month=all&status=${encodeURIComponent(statusFilter)}&type=${encodeURIComponent(typeFilter)}" class="btn btn-sm btn-outline-info">All Months</a>
           </form>
         </div>
       </div>
+
+      ${!selectedUserId ? `
+      <div class="card shadow-sm border-0 mb-3">
+        <div class="card-header bg-white py-2 d-flex justify-content-between align-items-center">
+          <h6 class="mb-0 font-weight-bold text-dark"><i class="fa fa-users text-primary mr-1"></i> Users Lean Wallet Summary (${monthFilter === 'all' ? 'All Months' : escapeHtml(monthFilter)})</h6>
+          <small class="text-muted">Click any user to view full date-wise billing/redeem/complaint lean details</small>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-bordered table-sm table-hover mb-0">
+            <thead class="thead-light">
+              <tr>
+                <th class="text-center">#</th>
+                <th>User</th>
+                <th class="text-center">Entries</th>
+                <th class="text-right">Active Lean</th>
+                <th class="text-right">Total Lean</th>
+                <th class="text-center">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${userSummaryRowsHtml || '<tr><td colspan="6" class="text-center py-4 text-muted font-weight-bold">No users have Lean Wallet holds for this filter.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      ` : `
+      <div class="alert alert-info py-2 px-3 d-flex justify-content-between align-items-center mb-3">
+        <span><strong>Showing Detailed Lean Report for Selected User</strong> (${monthFilter === 'all' ? 'All Months' : escapeHtml(monthFilter)})</span>
+        <a href="/admin/payment/lean-wallet?month=${encodeURIComponent(monthFilter)}&status=${encodeURIComponent(statusFilter)}&type=${encodeURIComponent(typeFilter)}" class="btn btn-sm btn-light border font-weight-bold">&larr; Back to All Users</a>
+      </div>
+      `}
 
       <div class="card shadow-sm border-0">
         <div class="table-responsive">
