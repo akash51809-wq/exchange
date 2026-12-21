@@ -289,29 +289,30 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
       </script>
 <script>
 (function () {
-  var rofferInput = document.getElementById('mRoffer');
-  if (rofferInput) {
-    var rofferGroup = rofferInput.closest('.sm-field, .form-group, div');
-    if (rofferGroup) {
-      var lbl = rofferGroup.querySelector('label');
-      if (lbl) lbl.textContent = 'Hold Pending Recharge (Optional)';
+  var modal = document.getElementById('marginModal');
+  if (!modal) return;
+  var labels = modal.querySelectorAll('label');
+  var rofferInput = null;
+  var tpmInput = null;
+  for (var i = 0; i < labels.length; i++) {
+    var txt = (labels[i].textContent || '').trim();
+    if (txt.indexOf('Required Min Roffer') !== -1) {
+      labels[i].textContent = 'Hold Pending Recharge (Optional)';
+      rofferInput = labels[i].parentElement ? labels[i].parentElement.querySelector('input') : null;
+    } else if (txt.indexOf('Txn Per Minute') !== -1) {
+      labels[i].textContent = 'Recharge Per Second / Minute (Optional)';
+      tpmInput = labels[i].parentElement ? labels[i].parentElement.querySelector('input') : null;
     }
+  }
+  if (rofferInput) {
     rofferInput.type = 'number';
     rofferInput.min = '1';
     rofferInput.step = '1';
     rofferInput.value = '';
     rofferInput.placeholder = 'Blank = Unlimited';
     rofferInput.id = 'mMaxPending';
-    rofferInput.setAttribute('data-orig-roffer', '1');
   }
-
-  var tpmInput = document.getElementById('mTxnPerMin');
   if (tpmInput && tpmInput.parentNode) {
-    var tpmGroup = tpmInput.closest('.sm-field, .form-group, div');
-    if (tpmGroup) {
-      var tpmLbl = tpmGroup.querySelector('label');
-      if (tpmLbl) tpmLbl.textContent = 'Recharge Per Second / Minute (Optional)';
-    }
     var wrap = document.createElement('div');
     wrap.style.display = 'flex';
     wrap.style.gap = '6px';
