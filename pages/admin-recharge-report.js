@@ -128,7 +128,7 @@ module.exports = function createAdminRechargeReportPage({
       }
 
       const supplierId = payload.supplierTxnId || payload.txnid || payload.operatorTxnId || '-';
-      const opeId = row.provider_reference || '-';
+      const opeId = row.status === 'failed' ? '' : (row.provider_reference || '-');
       const systemRechargeId = 'RCH-' + row.id.slice(0, 8).toUpperCase();
       const amountFormatted = (Number(amtMinor) / 100).toFixed(2);
       const isPending = row.status === 'pending' || row.status === 'processing' || row.status === 'in_process';

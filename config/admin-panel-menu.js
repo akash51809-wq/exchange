@@ -34,7 +34,7 @@ const ADMIN_PANEL_MENU = [
     // Column 1 (Left Part)
     { label: 'Daily Sales Report', path: '/admin/reports/daily-sales-report' },
     { label: 'Recharge Report', path: '/admin/reports/recharge-report' },
-    { label: 'Live Recharge Report', path: '/admin/reports/live-recharge' },
+    { label: 'Live Recharge Report', path: '/admin/reports/live-recharge', target: '_blank' },
     { label: 'Pending Recharge Report', path: '/admin/reports/pending-recharge' },
     { label: 'Refund Report', path: '/admin/reports/refund-report' },
     { label: 'Seller Refund Ratio', path: '/admin/reports/seller-refund-ratio' },
@@ -82,7 +82,8 @@ function renderAdminMenuList(activePath = '') {
       const renderCol = (list, isSecond) => {
         const lis = list.map((child) => {
           const childActive = activePath === child.path ? ' active text-primary' : '';
-          return `<li aria-haspopup="true"><a class="font-weight-bold${childActive}" style="font-weight:700" href="${child.path}">${escapeHtml(child.label)}</a></li>`;
+          const targetAttr = child.target ? ` target="${escapeHtml(child.target)}" rel="noopener noreferrer"` : '';
+          return `<li aria-haspopup="true"><a class="font-weight-bold${childActive}" style="font-weight:700" href="${child.path}"${targetAttr}>${escapeHtml(child.label)}</a></li>`;
         }).join('');
         return `<ul class="menu-col${isSecond ? ' col-divider' : ''}">${lis}</ul>`;
       };
