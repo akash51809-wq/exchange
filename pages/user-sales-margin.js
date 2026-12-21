@@ -286,7 +286,77 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
       <div class="sm-modal" id="marginModal" aria-hidden="true"><div class="sm-backdrop" data-close></div><section class="sm-dialog" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><header class="sm-modal-head"><h4 id="modalTitle">Seller Margin Insert</h4><button class="sm-close" type="button" data-close aria-label="Close">&times;</button></header><form class="sm-form" id="marginForm"><div class="sm-error" id="formError" role="alert"></div><div class="sm-form-grid"><div class="form-group wide"><label for="apiName">API *</label><select id="apiName" class="form-control" required>${apiOptions}</select><small class="sm-hint">${sellerApis.rowCount > 0 ? 'Select your seller API for this margin rule.' : 'Exchange API (No custom seller API added yet).'}</small></div><div class="form-group"><label for="operatorId">Choose Operator *</label><select id="operatorId" class="form-control" required><option value="">:: Select Operator ::</option>${operatorOptions}</select></div><div class="form-group"><label for="circleName">Circle *</label><select id="circleName" class="form-control" required><option value="">:: Select Circle ::</option>${circleOptions}</select></div><div class="form-group wide"><label for="amountType">Amount Type</label><select id="amountType" class="form-control"><option value="all">All Amounts</option><option value="range">Amount Range</option><option value="fixed">Fixed Amount</option></select></div><div class="form-group wide" id="rangeFields" hidden><div class="sm-amount-fields"><div><label for="amountMin">Minimum Amount *</label><input id="amountMin" type="number" min="0.01" step="0.01" class="form-control" placeholder="0.00"></div><div><label for="amountMax">Maximum Amount *</label><input id="amountMax" type="number" min="0.01" step="0.01" class="form-control" placeholder="0.00"></div></div></div><div class="form-group wide" id="fixedFields" hidden><label for="amountFixed">Fixed Amount *</label><input id="amountFixed" type="number" min="0.01" step="0.01" class="form-control" placeholder="0.00"></div><div class="form-group"><label for="commissionPercent">Commission % *</label><input id="commissionPercent" type="number" min="0" max="100" step="0.0001" value="0" class="form-control" required><small id="marginRangeHint" class="sm-hint text-primary font-weight-bold">Allowed: 0.00% - 100.00%</small></div><div class="form-group"><label for="operatorCode">OpCode (optional)</label><input id="operatorCode" maxlength="40" class="form-control" placeholder="Enter OpCode"></div><div class="form-group"><label for="requiredMinRoffer">Required Min Roffer (₹)</label><input id="requiredMinRoffer" type="number" min="0" step="0.01" value="0" class="form-control"></div><div class="form-group"><label for="limit">Limit (₹)</label><input id="limit" type="number" min="0" step="0.01" value="0" class="form-control"></div><div class="form-group"><label for="limitType">Limit Type</label><select id="limitType" class="form-control"><option value="daily">Daily</option><option value="monthly">Monthly</option><option value="lifetime">Lifetime</option><option value="unlimited">Unlimited</option></select></div><div class="form-group"><label for="txnPerMinute">Txn Per Minute (Optional)</label><input id="txnPerMinute" type="number" min="1" max="100000" step="1" class="form-control" placeholder="Blank = Unlimited"><small class="sm-hint">Max recharges/min on this API. Blank = Full traffic without limit.</small></div><div class="form-group"><label for="isRoffer">Roffer Setting</label><select id="isRoffer" class="form-control"><option value="all">All</option><option value="roffer_only">Roffer Only</option><option value="no_roffer">No Roffer</option></select></div><div class="form-group"><label for="gstType">GST TYPE <i class="fa fa-lock text-muted ml-1"></i></label><select id="gstType" class="form-control font-weight-bold" disabled style="background:#f1f5f9;cursor:not-allowed;"><option value="">Not Set</option><option value="P2A"${userGstType === 'P2A' ? ' selected' : ''}>P2A</option><option value="P2P"${userGstType === 'P2P' ? ' selected' : ''}>P2P</option></select><small class="sm-hint">Locked to your account setting (${escapeHtml(userGstType || 'Not Set')}).</small></div></div><div class="sm-modal-footer"><button type="button" class="btn btn-outline-secondary sm-cancel" data-close>Cancel</button><button type="submit" class="sm-save" id="saveMargin">Save Margin</button></div></form></section></div>
       <script src="/assets/js/jquery-3.5.1.min.js"></script><script src="/assets/plugins/bootstrap/js/bootstrap.min.js"></script><script src="/assets/plugins/horizontal-menu/horizontal.js"></script><script src="/auth-client.js"></script><script>
       (()=>{const USER_GST_TYPE=${JSON.stringify(userGstType || '')};const modal=document.getElementById('marginModal'),form=document.getElementById('marginForm'),error=document.getElementById('formError'),title=document.getElementById('modalTitle'),save=document.getElementById('saveMargin'),amountType=document.getElementById('amountType');let editingId='',isSaving=false;const el=id=>document.getElementById(id);function updateMarginHint(){const opt=el('operatorId').selectedOptions[0];if(opt&&opt.dataset.min!==undefined){el('marginRangeHint').textContent='Allowed range: '+opt.dataset.min+'% - '+opt.dataset.max+'%';el('commissionPercent').min=opt.dataset.min;el('commissionPercent').max=opt.dataset.max;}else{el('marginRangeHint').textContent='Allowed range: 0.00% - 100.00%';}}el('operatorId').addEventListener('change',updateMarginHint);function showModal(data){form.reset();error.classList.remove('show');error.textContent='';editingId=data?.id||'';isSaving=false;save.disabled=false;title.textContent=editingId?'Edit Seller Margin':'Seller Margin Insert';save.textContent=editingId?'Save Changes':'Save Margin';el('apiName').value=data?.apiName||(document.getElementById('apiName').options[0]?.value||'Exchange API');el('amountType').value=data?.amountType||'all';el('operatorId').value=data?.operatorId||'';el('circleName').value=data?.circleName||'';el('commissionPercent').value=data?.commissionPercent??'0';el('operatorCode').value=data?.operatorCode||'';el('requiredMinRoffer').value=data?.requiredMinRoffer||'0';el('limit').value=data?.limit||'0';el('limitType').value=data?.limitType||'daily';el('txnPerMinute').value=data?.txnPerMinute??'';el('gstType').value=USER_GST_TYPE;el('isRoffer').value=data?.isRoffer||'all';el('amountMin').value=data?.amountMin||'';el('amountMax').value=data?.amountMax||'';el('amountFixed').value=data?.amountMin||'';updateAmountFields();updateMarginHint();modal.classList.add('open');modal.setAttribute('aria-hidden','false');document.body.style.overflow='hidden'}function closeModal(){modal.classList.remove('open');modal.setAttribute('aria-hidden','true');document.body.style.overflow=''}function updateAmountFields(){el('rangeFields').hidden=amountType.value!=='range';el('fixedFields').hidden=amountType.value!=='fixed'}document.getElementById('newMargin').addEventListener('click',()=>showModal());document.querySelectorAll('[data-close]').forEach(button=>button.addEventListener('click',closeModal));document.addEventListener('keydown',event=>{if(event.key==='Escape')closeModal()});amountType.addEventListener('change',updateAmountFields);document.querySelectorAll('[data-edit]').forEach(button=>button.addEventListener('click',()=>{try{showModal(JSON.parse(button.dataset.edit))}catch{window.alert('Unable to open this record.')}}));form.addEventListener('submit',async event=>{event.preventDefault();if(isSaving||save.disabled)return;error.classList.remove('show');const amount=amountType.value;const payload={apiName:el('apiName').value,operatorId:el('operatorId').value,circleName:el('circleName').value,amountType:amount,amountMin:el('amountMin').value,amountMax:el('amountMax').value,amountFixed:el('amountFixed').value,commissionPercent:el('commissionPercent').value,operatorCode:el('operatorCode').value,requiredMinRoffer:el('requiredMinRoffer').value,limit:el('limit').value,limitType:el('limitType').value,txnPerMinute:el('txnPerMinute').value.trim(),gstType:USER_GST_TYPE,isRoffer:el('isRoffer').value};const origLabel=save.textContent;isSaving=true;save.disabled=true;save.textContent=editingId?'Saving...':'Saving Margin...';try{const response=await fetch(editingId?'/api/seller/margins/'+editingId+'/update':'/api/seller/margins',{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify(payload)});const result=await response.json();if(!response.ok)throw new Error(result.error||'Failed to save setting.');window.location.reload()}catch(err){error.textContent=err.message;error.classList.add('show');isSaving=false;save.disabled=false;save.textContent=origLabel}});document.querySelectorAll('[data-active]').forEach(toggle=>toggle.addEventListener('change',async()=>{const prior=!toggle.checked;toggle.disabled=true;try{const response=await fetch('/api/seller/margins/'+toggle.dataset.active+'/active',{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify({active:toggle.checked})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Failed to update status.');window.location.reload()}catch(err){toggle.checked=prior;window.alert(err.message)}finally{toggle.disabled=false}}));document.querySelectorAll('[data-delete]').forEach(button=>button.addEventListener('click',async()=>{if(!window.confirm('Are you sure you want to delete this margin setting?'))return;button.disabled=true;try{const response=await fetch('/api/seller/margins/'+button.dataset.delete+'/delete',{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:'{}'});const data=await response.json();if(!response.ok)throw new Error(data.error||'Failed to delete setting.');window.location.reload()}catch(err){window.alert(err.message);button.disabled=false}}))})();
-      </script></body></html>`;
+      </script>
+<script>
+(function () {
+  var rofferInput = document.getElementById('mRoffer');
+  if (rofferInput) {
+    var rofferGroup = rofferInput.closest('.sm-field, .form-group, div');
+    if (rofferGroup) {
+      var lbl = rofferGroup.querySelector('label');
+      if (lbl) lbl.textContent = 'Hold Pending Recharge (Optional)';
+    }
+    rofferInput.type = 'number';
+    rofferInput.min = '1';
+    rofferInput.step = '1';
+    rofferInput.value = '';
+    rofferInput.placeholder = 'Blank = Unlimited';
+    rofferInput.id = 'mMaxPending';
+    rofferInput.setAttribute('data-orig-roffer', '1');
+  }
+
+  var tpmInput = document.getElementById('mTxnPerMin');
+  if (tpmInput && tpmInput.parentNode) {
+    var tpmGroup = tpmInput.closest('.sm-field, .form-group, div');
+    if (tpmGroup) {
+      var tpmLbl = tpmGroup.querySelector('label');
+      if (tpmLbl) tpmLbl.textContent = 'Recharge Per Second / Minute (Optional)';
+    }
+    var wrap = document.createElement('div');
+    wrap.style.display = 'flex';
+    wrap.style.gap = '6px';
+    var unitSel = document.createElement('select');
+    unitSel.id = 'mRateUnit';
+    unitSel.className = tpmInput.className || 'form-control';
+    unitSel.style.maxWidth = '130px';
+    unitSel.innerHTML = '<option value="minute">Per Minute</option><option value="second">Per Second</option>';
+    tpmInput.parentNode.insertBefore(wrap, tpmInput);
+    wrap.appendChild(unitSel);
+    wrap.appendChild(tpmInput);
+  }
+
+  document.addEventListener('click', function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest('[data-edit]') : null;
+    if (!btn) return;
+    try {
+      var item = JSON.parse(btn.getAttribute('data-edit') || '{}');
+      setTimeout(function () {
+        var uEl = document.getElementById('mRateUnit');
+        var pEl = document.getElementById('mMaxPending');
+        if (uEl) uEl.value = item.rateLimitUnit === 'second' ? 'second' : 'minute';
+        if (pEl) pEl.value = item.maxPendingHold || '';
+      }, 20);
+    } catch (_) {}
+  });
+
+  var origFetch = window.fetch;
+  window.fetch = function (url, opts) {
+    if (typeof url === 'string' && url.indexOf('/api/seller/margins') !== -1 && opts && opts.body && typeof opts.body === 'string') {
+      try {
+        var bodyObj = JSON.parse(opts.body);
+        var uEl = document.getElementById('mRateUnit');
+        var pEl = document.getElementById('mMaxPending');
+        if (uEl) bodyObj.rateLimitUnit = uEl.value || 'minute';
+        if (pEl) bodyObj.maxPendingHold = pEl.value ? pEl.value.trim() : '';
+        bodyObj.requiredMinRoffer = '0';
+        opts = Object.assign({}, opts, { body: JSON.stringify(bodyObj) });
+      } catch (_) {}
+    }
+    return origFetch.call(this, url, opts);
+  };
+})();
+</script>
+</body></html>`;
     response.writeHead(200, {
       'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
       'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer',
