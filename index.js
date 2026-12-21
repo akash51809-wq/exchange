@@ -1438,6 +1438,7 @@ async function initializeDatabase() {
   const client = await db.connect();
   try {
     await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(94827163)');
     await client.query(DATABASE_SCHEMA);
     await seedNotificationTemplates(client);
     await seedDeveloperApiTemplates(client);
