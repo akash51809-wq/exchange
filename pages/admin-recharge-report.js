@@ -261,10 +261,11 @@ module.exports = function createAdminRechargeReportPage({
                       data-id="${row.id}" title="Resend Webhook Callback to Buyer">
                 <i class="fa fa-paper-plane"></i>
               </button>
-              <button type="button" class="btn-action-icon btn-act-log btn-action-log"
-                      data-id="${row.id}" title="View Complete Recharge Waterfall Log">
+              <a href="/admin/reports/recharge-log?search=${row.id}" target="_blank" rel="noopener noreferrer"
+                 class="btn-action-icon btn-act-log"
+                 title="View Complete Recharge Log">
                 <i class="fa fa-file-text-o"></i>
-              </button>
+              </a>
               <button type="button" class="btn-action-icon btn-act-ope btn-action-update-ope"
                       data-id="${row.id}" data-ope="${escapeHtml(row.provider_reference || '')}"
                       title="Update Operator Txn Ref ID">
