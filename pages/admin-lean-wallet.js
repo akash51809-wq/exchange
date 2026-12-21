@@ -48,7 +48,12 @@ module.exports = function createAdminLeanWalletPage({ db, formatMinorUnits, read
     const search = String(searchParams.get('search') || '').trim().slice(0, 80);
 
     const usersRes = await db.query(
-      "SELECT id, username, name, gst_type FROM users WHERE role = 'user' AND deleted_at IS NULL ORDER BY username ASC"
+      `SELECT u.id, u.username, u.name, u.gst_type,
+              COALESCE(w.lean_balance_minor, w.lien_balance_minor, 0)::bigint AS wallet_lean_minor
+       FROM users u
+       LEFT JOIN wallets w ON w.user_id = u.id AND w.currency = 'INR'
+       WHERE u.role = 'user' AND u.deleted_at IS NULL
+       ORDER BY COALESCE(w.lean_balance_minor, w.lien_balance_minor, 0) DESC, u.username ASC`
     );
 
     const rows = [];
@@ -163,41 +168,52 @@ module.exports = function createAdminLeanWalletPage({ db, formatMinorUnits, read
       `<option value="${u.id}">${escapeHtml(u.name || u.username)} (@${escapeHtml(u.username)})${u.gst_type ? ` [${u.gst_type}]` : ''}</option>`
     ).join('');
 
+    // Build All-Users Summary List (every active user + their current Lean Wallet balance & period entries)
     const userMap = new Map();
+    for (const u of usersRes.rows || []) {
+      const uid = String(u.id);
+      if (search) {
+        const sLower = search.toLowerCase();
+        if (!String(u.username || '').toLowerCase().includes(sLower) && !String(u.name || '').toLowerCase().includes(sLower)) {
+          continue;
+        }
+      }
+      userMap.set(uid, {
+        userId: uid,
+        username: u.username,
+        userName: u.name,
+        gstType: u.gst_type || 'P2A',
+        walletLeanMinor: BigInt(u.wallet_lean_minor || 0),
+        totalMinor: 0n,
+        activeMinor: 0n,
+        count: 0,
+      });
+    }
     for (const r of filtered) {
       const uid = String(r.user_id);
-      if (!userMap.has(uid)) {
-        userMap.set(uid, {
-          userId: uid,
-          username: r.username,
-          userName: r.user_name,
-          gstType: r.gst_type || 'P2A',
-          totalMinor: 0n,
-          activeMinor: 0n,
-          count: 0,
-        });
-      }
+      if (!userMap.has(uid)) continue;
       const uEntry = userMap.get(uid);
       const amt = BigInt(r.amount_minor || 0);
       uEntry.totalMinor += amt;
       if (r.status === 'active') uEntry.activeMinor += amt;
       uEntry.count += 1;
     }
-    const userSummaryList = Array.from(userMap.values()).sort((a, b) => (b.activeMinor > a.activeMinor ? 1 : b.activeMinor < a.activeMinor ? -1 : 0));
+    const userSummaryList = Array.from(userMap.values()).sort((a, b) => (b.walletLeanMinor > a.walletLeanMinor ? 1 : b.walletLeanMinor < a.walletLeanMinor ? -1 : 0));
     const userSummaryRowsHtml = userSummaryList.map((u, idx) => {
       const detailUrl = `/admin/payment/lean-wallet?month=${encodeURIComponent(monthFilter)}&status=${encodeURIComponent(statusFilter)}&type=${encodeURIComponent(typeFilter)}&userId=${encodeURIComponent(u.userId)}`;
+      const displayLean = u.activeMinor > 0n ? u.activeMinor : u.walletLeanMinor;
       return `
-        <tr>
+        <tr style="cursor:pointer;" onclick="window.location='${detailUrl}'">
           <td class="text-center text-muted font-weight-bold">${idx + 1}</td>
           <td>
             <a href="${detailUrl}" class="font-weight-bold text-primary">${escapeHtml(u.userName || u.username)}</a>
             <small class="text-muted d-block">@${escapeHtml(u.username)} <span class="badge badge-light border">${escapeHtml(u.gstType)}</span></small>
           </td>
           <td class="text-center font-weight-bold">${u.count}</td>
-          <td class="text-right font-weight-bold text-danger">₹${formatMinorUnits(u.activeMinor)}</td>
+          <td class="text-right font-weight-bold ${displayLean > 0n ? 'text-danger' : 'text-muted'}">₹${formatMinorUnits(displayLean)}</td>
           <td class="text-right font-weight-bold text-dark">₹${formatMinorUnits(u.totalMinor)}</td>
           <td class="text-center">
-            <a href="${detailUrl}" class="btn btn-xs btn-outline-primary font-weight-bold">View Details &rarr;</a>
+            <a href="${detailUrl}" class="btn btn-xs btn-outline-primary font-weight-bold">Open Ledger &rarr;</a>
           </td>
         </tr>`;
     }).join('');
@@ -335,7 +351,7 @@ module.exports = function createAdminLeanWalletPage({ db, formatMinorUnits, read
       </div>
       `}
 
-      <div class="card shadow-sm border-0">
+      <div class="card shadow-sm border-0" ${!selectedUserId ? 'style="display:none;"' : ''}>
         <div class="table-responsive">
           <table class="table table-bordered table-sm table-hover mb-0">
             <thead class="thead-light">
