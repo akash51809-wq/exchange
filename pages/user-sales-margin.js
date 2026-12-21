@@ -72,6 +72,14 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
       limit: parseMoney(input.limit, 'Limit'), limitType,
       withGst: input.withGst === true, isRoffer, operatorCode: operatorCode || null,
       txnPerMinute,
+      rateLimitUnit: String(input.rateLimitUnit || 'minute').trim().toLowerCase() === 'second' ? 'second' : 'minute',
+      maxPendingHold: (() => {
+        const raw = String(input.maxPendingHold ?? '').trim();
+        if (!raw) return null;
+        const n = parseInt(raw, 10);
+        if (!Number.isFinite(n) || n <= 0) throw httpError('Hold Pending Recharge must be a positive number or blank.', 400);
+        return n;
+      })(),
     };
   }
 
@@ -188,7 +196,7 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
               m.circle_name, m.amount_type, m.amount_min_minor, m.amount_max_minor,
               m.commission_percent, m.required_min_roffer_minor, m.limit_minor,
               m.limit_used_minor, m.limit_type, m.with_gst, m.gst_type, m.is_active,
-              m.is_admin_approved, m.is_roffer, m.operator_code, m.txn_per_minute, m.created_at
+              m.is_admin_approved, m.is_roffer, m.operator_code, m.txn_per_minute, m.rate_limit_unit, m.max_pending_hold, m.created_at
        FROM seller_margin_settings m JOIN operator_definitions o ON o.id = m.operator_id
        WHERE ${conditions.join(' AND ')} ORDER BY m.created_at DESC LIMIT 500`, values,
     );
@@ -220,6 +228,8 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
         limit: formatMinorUnits(row.limit_minor), limitType: row.limit_type, gstType: effGstType,
         isRoffer: row.is_roffer, operatorCode: row.operator_code || '',
         txnPerMinute: row.txn_per_minute != null ? String(row.txn_per_minute) : '',
+        rateLimitUnit: row.rate_limit_unit === 'second' ? 'second' : 'minute',
+        maxPendingHold: row.max_pending_hold != null ? String(row.max_pending_hold) : '',
       };
       const isBlockedByAdmin = row.is_admin_approved === false;
       const approved = isBlockedByAdmin
@@ -255,9 +265,11 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
             : '<small class="text-muted d-block" style="font-size:10px;">No Limit</small>')}
       `;
 
-      const txnPerMinCell = row.txn_per_minute != null && Number(row.txn_per_minute) > 0
-        ? `<span class="badge badge-warning text-dark font-weight-bold px-2 py-1" style="background:#fef3c7;border:1px solid #fde68a;">${Number(row.txn_per_minute)} / min</span>`
-        : '<span class="badge badge-light border text-muted px-2 py-1">Unlimited</span>';
+      const unitLabel = row.rate_limit_unit === 'second' ? '/ sec' : '/ min';
+      const holdLabel = row.max_pending_hold != null && Number(row.max_pending_hold) > 0 ? `<div class="small text-info font-weight-bold">Hold Pending: ${Number(row.max_pending_hold)}</div>` : '';
+      const txnPerMinCell = (row.txn_per_minute != null && Number(row.txn_per_minute) > 0
+        ? `<span class="badge badge-warning text-dark font-weight-bold px-2 py-1" style="background:#fef3c7;border:1px solid #fde68a;">${Number(row.txn_per_minute)} ${unitLabel}</span>`
+        : '<span class="badge badge-light border text-muted px-2 py-1">Unlimited</span>') + holdLabel;
 
       const gstBadge = effGstType === 'P2A'
         ? '<span class="badge badge-primary px-2 py-1">P2A</span>'
@@ -325,10 +337,10 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
     const saved = await db.query(
       `INSERT INTO seller_margin_settings
        (user_id, operator_id, api_name, circle_name, amount_type, amount_min_minor, amount_max_minor,
-        commission_percent, required_min_roffer_minor, limit_minor, limit_type, with_gst, gst_type, is_roffer, operator_code, txn_per_minute)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id`,
+        commission_percent, required_min_roffer_minor, limit_minor, limit_type, with_gst, gst_type, is_roffer, operator_code, txn_per_minute, rate_limit_unit, max_pending_hold)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id`,
       [user.id, data.operatorId, data.apiName || 'Exchange API', data.circleName, data.amountType, data.amountMin, data.amountMax, data.commission,
-        data.requiredMinRoffer, data.limit, data.limitType, data.withGst, userGstType, data.isRoffer, data.operatorCode, data.txnPerMinute],
+        data.requiredMinRoffer, data.limit, data.limitType, data.withGst, userGstType, data.isRoffer, data.operatorCode, data.txnPerMinute, data.rateLimitUnit, data.maxPendingHold],
     );
     sendJson(response, 201, { id: saved.rows[0].id, message: 'Margin setting saved. Turn On to activate.' });
   }
@@ -348,10 +360,10 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
     const result = await db.query(
       `UPDATE seller_margin_settings SET api_name=$3, operator_id=$4, circle_name=$5, amount_type=$6,
          amount_min_minor=$7, amount_max_minor=$8, commission_percent=$9, required_min_roffer_minor=$10,
-         limit_minor=$11, limit_type=$12, with_gst=$13, gst_type=$14, is_roffer=$15, operator_code=$16, txn_per_minute=$17, updated_at=now()
+         limit_minor=$11, limit_type=$12, with_gst=$13, gst_type=$14, is_roffer=$15, operator_code=$16, txn_per_minute=$17, rate_limit_unit=$18, max_pending_hold=$19, updated_at=now()
        WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL RETURNING id`,
       [marginId, user.id, data.apiName || 'Exchange API', data.operatorId, data.circleName, data.amountType, data.amountMin, data.amountMax,
-        data.commission, data.requiredMinRoffer, data.limit, data.limitType, data.withGst, userGstType, data.isRoffer, data.operatorCode, data.txnPerMinute],
+        data.commission, data.requiredMinRoffer, data.limit, data.limitType, data.withGst, userGstType, data.isRoffer, data.operatorCode, data.txnPerMinute, data.rateLimitUnit, data.maxPendingHold],
     );
     if (!result.rowCount) throw httpError('Margin setting not found.', 404);
     sendJson(response, 200, { message: 'Margin setting updated.' });
