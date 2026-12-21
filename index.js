@@ -964,6 +964,7 @@ const DATABASE_SCHEMA = `
   ALTER TABLE seller_api_settings ADD COLUMN IF NOT EXISTS callback_token TEXT;
   ALTER TABLE seller_margin_settings ADD COLUMN IF NOT EXISTS rate_limit_unit TEXT NOT NULL DEFAULT 'minute';
   ALTER TABLE seller_margin_settings ADD COLUMN IF NOT EXISTS max_pending_hold INTEGER;
+  ALTER TABLE seller_margin_settings ADD COLUMN IF NOT EXISTS fail_count INTEGER NOT NULL DEFAULT 0;
   UPDATE seller_api_settings SET callback_token = encode(gen_random_bytes(24), 'hex') WHERE callback_token IS NULL OR callback_token = '';
   ALTER TABLE seller_api_settings ALTER COLUMN short_name DROP NOT NULL;
   ALTER TABLE seller_api_settings ALTER COLUMN services DROP NOT NULL;

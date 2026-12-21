@@ -168,17 +168,7 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
         </div>
       </div>
     ` : '';
-    const inactiveApiAlert = inactiveApis.length > 0 ? `
-      <div class="alert alert-danger mb-3 d-flex justify-content-between align-items-center flex-wrap" style="background:#fef2f2;border:1px solid #fecaca;border-left:4px solid #dc2626;border-radius:8px;padding:12px 16px;color:#991b1b;">
-        <div class="d-flex align-items-center">
-          <i class="fa fa-exclamation-triangle mr-2" style="font-size:18px;color:#dc2626;"></i>
-          <div>
-            <strong>Seller API OFF / Auto-Disabled:</strong> ${inactiveApis.map(a => `<b>${escapeHtml(a.name)}</b>${a.auto_disabled_reason ? ` (${escapeHtml(a.auto_disabled_reason)})` : ''}`).join(', ')}. Recharges will not route to your margins until this API is turned ON.
-          </div>
-        </div>
-        <a href="/seller/api-setting" class="btn btn-sm btn-danger font-weight-bold mt-2 mt-md-0">Enable in API Setting</a>
-      </div>
-    ` : '';
+    const inactiveApiAlert = '';
     const services = [...new Set(operators.rows.map((row) => row.service_type))];
     const conditions = ['m.user_id = $1', 'm.deleted_at IS NULL'];
     const values = [user.id];
@@ -196,7 +186,7 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
               m.circle_name, m.amount_type, m.amount_min_minor, m.amount_max_minor,
               m.commission_percent, m.required_min_roffer_minor, m.limit_minor,
               m.limit_used_minor, m.limit_type, m.with_gst, m.gst_type, m.is_active,
-              m.is_admin_approved, m.is_roffer, m.operator_code, m.txn_per_minute, m.rate_limit_unit, m.max_pending_hold, m.created_at
+              m.is_admin_approved, m.is_roffer, m.operator_code, m.txn_per_minute, m.rate_limit_unit, m.max_pending_hold, COALESCE(m.fail_count, 0) AS fail_count, m.created_at
        FROM seller_margin_settings m JOIN operator_definitions o ON o.id = m.operator_id
        WHERE ${conditions.join(' AND ')} ORDER BY m.created_at DESC LIMIT 500`, values,
     );
@@ -235,12 +225,7 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
       const approved = isBlockedByAdmin
         ? '<span class="sm-badge pending" style="background:#fee2e2;color:#dc2626;" title="Admin has disabled this margin"><i class="fa fa-ban mr-1"></i>Disabled by Admin</span>'
         : '<span class="sm-badge approved"><i class="fa fa-check mr-1"></i>Approved</span>';
-      const rowCircleLower = String(row.circle_name || 'All').toLowerCase();
-      const rowFails = consecFailRows.reduce((sum, cf) => {
-        if (String(cf.operator_id) !== String(row.operator_id)) return sum;
-        if (rowCircleLower !== 'all' && String(cf.circle_name || 'All').toLowerCase() !== rowCircleLower) return sum;
-        return sum + Number(cf.cnt || 0);
-      }, 0);
+      const rowFails = Number(row.fail_count || 0);
       const displayFails = failThreshold > 0 ? Math.min(rowFails, failThreshold) : rowFails;
       const failCounterHtml = failThreshold > 0
         ? `<div style="font-size:10px;line-height:1.2;margin-top:3px;font-weight:700;color:${displayFails > 0 ? '#dc2626' : '#64748b'};">${displayFails} / ${failThreshold} consecutive failures</div>`
@@ -389,7 +374,7 @@ module.exports = function createUserSalesMarginPage({ db, formatMinorUnits, getS
     }
 
     const result = await db.query(
-      `UPDATE seller_margin_settings SET is_active=$3, updated_at=now()
+      `UPDATE seller_margin_settings SET is_active=$3, fail_count = CASE WHEN $3 THEN 0 ELSE fail_count END, updated_at=now()
        WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL RETURNING id, is_active`, [marginId, user.id, input.active],
     );
     if (!result.rowCount) throw httpError('Margin setting not found.', 404);
