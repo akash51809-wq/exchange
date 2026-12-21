@@ -3374,7 +3374,7 @@ async function createOperator(request, response) {
   if (!admin) throw httpError('Login required.', 401);
   if (admin.role !== 'admin') throw httpError('Only admin can create operators.', 403);
   if (!allowRate(`operator-create:${admin.id}`, 30, 15 * 60_000)) throw httpError('Too many operator updates; please try again later.', 429);
-  const input = await readJson(request);
+  const input = await readJson(request, 5_000_000);
   const operatorName = String(input.operatorName || '').trim();
   const serviceType = String(input.serviceType || '').trim();
   const operatorCode = String(input.operatorCode || '').trim().toUpperCase();
@@ -3479,7 +3479,7 @@ async function updateOperator(request, response, operatorId) {
   if (admin.role !== 'admin') throw httpError('Only Admin can update operators.', 403);
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(operatorId)) throw httpError('Operator ID is invalid.', 400);
   if (!allowRate(`operator-update:${admin.id}`, 30, 15 * 60_000)) throw httpError('Too many operator updates; please try again later.', 429);
-  const input = await readJson(request);
+  const input = await readJson(request, 5_000_000);
   const operatorName = String(input.operatorName || '').trim();
   const serviceType = String(input.serviceType || '').trim();
   const operatorCode = String(input.operatorCode || '').trim().toUpperCase();
