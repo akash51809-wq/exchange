@@ -5362,7 +5362,7 @@ async function handleRequest(request, response) {
               buffer: row.logo_data,
               storedMime: row.logo_mime,
               fileName: `operator-${opId}`,
-              cacheControl: 'public, max-age=300',
+              cacheControl: 'no-store, no-cache, must-revalidate',
             }));
             response.end(row.logo_data);
             statusCode = 200;
