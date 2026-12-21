@@ -99,20 +99,55 @@ module.exports = function createAdminServiceSettingsPage({
   <link rel="stylesheet" href="/assets/css/icons.css">
   <style>
     body {
-      background-color: #f0f3f8;
+      background-color: #f1f5f9;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     }
     .settings-page {
-      padding: 12px 16px 28px;
+      padding: 10px 14px 20px;
+      max-width: 1360px;
+      margin: 0 auto;
+    }
+    .settings-page .card {
+      border-radius: 10px;
+      border: 1px solid #e2e8f0;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+      margin-bottom: 12px;
+    }
+    .settings-page .card-header {
+      padding: 10px 14px;
+      background: #ffffff;
+      border-bottom: 1px solid #f1f5f9;
+    }
+    .settings-page .card-body {
+      padding: 12px 14px;
+    }
+    .settings-page .form-group {
+      margin-bottom: 10px;
+    }
+    .settings-page .form-control {
+      height: calc(1.6em + 0.55rem + 2px);
+      padding: 0.275rem 0.6rem;
+      font-size: 13px;
+      border-radius: 6px;
+    }
+    .settings-page label {
+      font-size: 12px;
+      margin-bottom: 3px;
+    }
+    .settings-page .alert {
+      padding: 8px 12px;
+      margin-bottom: 10px;
+      font-size: 12.5px;
+      border-radius: 7px;
     }
     .settings-titlebar {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 14px;
+      margin-bottom: 10px;
     }
     .settings-titlebar h3 {
-      font-size: 18px;
+      font-size: 17px;
       font-weight: 700;
       color: #1e3a8a;
       margin: 0;
@@ -120,22 +155,22 @@ module.exports = function createAdminServiceSettingsPage({
     .settings-titlebar p {
       color: #64748b;
       margin: 2px 0 0;
-      font-size: 12.5px;
+      font-size: 12px;
     }
 
     /* Multi-Button Settings Selector */
     .settings-nav-card {
       background: #ffffff;
       border: 1px solid #e2e8f0;
-      border-radius: 8px;
-      padding: 10px 14px;
-      margin-bottom: 14px;
-      box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+      border-radius: 10px;
+      padding: 8px 10px;
+      margin-bottom: 12px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.03);
     }
     .settings-btn-group {
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
+      gap: 6px;
     }
     .settings-tab-btn {
       border: 1px solid #cbd5e1;
