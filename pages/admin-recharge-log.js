@@ -175,12 +175,10 @@ module.exports = function createAdminRechargeLogPage({
    */
   async function sendAdminRechargeLogPage(admin, response, searchParams) {
     const directRechargeId = String(searchParams.get('rechargeId') || searchParams.get('orderId') || searchParams.get('id') || '').trim();
-    const rawFromDate = String(searchParams.get('fromDate') || '').trim();
-    const rawToDate = String(searchParams.get('toDate') || '').trim();
+    const rawDate = String(searchParams.get('date') || '').trim();
     const rawLimit = parseInt(searchParams.get('limit') || '150', 10);
     const filters = {
-      fromDate: /^\d{4}-\d{2}-\d{2}$/.test(rawFromDate) ? rawFromDate : '',
-      toDate: /^\d{4}-\d{2}-\d{2}$/.test(rawToDate) ? rawToDate : '',
+      date: /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : '',
       status: String(searchParams.get('status') || '').trim().toLowerCase(),
       operatorId: String(searchParams.get('operatorId') || '').trim(),
       rehitOnly: String(searchParams.get('rehitOnly') || 'all').trim().toLowerCase(), // all, rehit, single
@@ -200,11 +198,9 @@ module.exports = function createAdminRechargeLogPage({
     const values = [];
     const add = (val) => { values.push(val); return `$${values.length}`; };
 
-    if (filters.fromDate) {
-      conditions.push(`r.created_at >= (${add(filters.fromDate)}::date::timestamp AT TIME ZONE 'Asia/Kolkata')`);
-    }
-    if (filters.toDate) {
-      conditions.push(`r.created_at < (((${add(filters.toDate)}::date + 1)::timestamp) AT TIME ZONE 'Asia/Kolkata')`);
+    if (filters.date) {
+      conditions.push(`r.created_at >= (${add(filters.date)}::date::timestamp AT TIME ZONE 'Asia/Kolkata')`);
+      conditions.push(`r.created_at < (((${add(filters.date)}::date + 1)::timestamp) AT TIME ZONE 'Asia/Kolkata')`);
     }
     if (filters.status && ['successful', 'pending', 'failed', 'refunded'].includes(filters.status)) {
       if (filters.status === 'pending') {
@@ -611,53 +607,6 @@ module.exports = function createAdminRechargeLogPage({
             </div>
           </div>
 
-          <!-- KPI Summary Cards -->
-          <div class="row">
-            <div class="col-12 col-sm-6 col-lg-3">
-              <div class="kpi-card border-accent-blue">
-                <div class="kpi-label">
-                  <span>Total Logged Requests</span>
-                  <i class="fa fa-list text-primary" style="font-size:16px;"></i>
-                </div>
-                <div class="kpi-value text-primary font-monospace">${totalLogsCount}</div>
-                <div class="kpi-subtext">Requests processed in scope</div>
-              </div>
-            </div>
-
-            <div class="col-12 col-sm-6 col-lg-3">
-              <div class="kpi-card border-accent-green">
-                <div class="kpi-label">
-                  <span>Successful Deliveries</span>
-                  <i class="fa fa-check-circle text-success" style="font-size:16px;"></i>
-                </div>
-                <div class="kpi-value text-success font-monospace">${totalSuccessHits}</div>
-                <div class="kpi-subtext">Successfully fulfilled orders</div>
-              </div>
-            </div>
-
-            <div class="col-12 col-sm-6 col-lg-3">
-              <div class="kpi-card border-accent-amber">
-                <div class="kpi-label">
-                  <span>Rehit / Cascade Orders</span>
-                  <i class="fa fa-refresh text-warning" style="font-size:16px;"></i>
-                </div>
-                <div class="kpi-value text-warning font-monospace">${totalRehitOrders}</div>
-                <div class="kpi-subtext">Multiple sellers tried in waterfall</div>
-              </div>
-            </div>
-
-            <div class="col-12 col-sm-6 col-lg-3">
-              <div class="kpi-card border-accent-purple">
-                <div class="kpi-label">
-                  <span>Disputed Transactions</span>
-                  <i class="fa fa-gavel text-purple" style="font-size:16px;color:#8b5cf6;"></i>
-                </div>
-                <div class="kpi-value font-monospace" style="color:#8b5cf6;">${totalDisputed}</div>
-                <div class="kpi-subtext">Raised dispute tickets</div>
-              </div>
-            </div>
-          </div>
-
           <!-- Filter Form Card -->
           <div class="card card-filter">
             <div class="card-header">
@@ -676,16 +625,10 @@ module.exports = function createAdminRechargeLogPage({
             <div class="card-body">
               <form method="GET" action="/admin/reports/recharge-log" id="logFilterForm">
                 <div class="row">
-                  <!-- From Date -->
-                  <div class="col-12 col-sm-6 col-md-3 form-group">
-                    <label class="small font-weight-bold text-muted mb-1">From Date (IST)</label>
-                    <input type="date" name="fromDate" id="filterFromDate" class="form-control form-control-sm" value="${escapeHtml(filters.fromDate)}">
-                  </div>
-
-                  <!-- To Date -->
-                  <div class="col-12 col-sm-6 col-md-3 form-group">
-                    <label class="small font-weight-bold text-muted mb-1">To Date (IST)</label>
-                    <input type="date" name="toDate" id="filterToDate" class="form-control form-control-sm" value="${escapeHtml(filters.toDate)}">
+                  <!-- Date -->
+                  <div class="col-12 col-sm-6 col-md-2 form-group">
+                    <label class="small font-weight-bold text-muted mb-1">Date (IST)</label>
+                    <input type="date" name="date" id="filterDate" class="form-control form-control-sm" value="${escapeHtml(filters.date)}">
                   </div>
 
                   <!-- Status -->
@@ -768,25 +711,106 @@ module.exports = function createAdminRechargeLogPage({
             </div>
             
             <div class="table-responsive">
-              <table class="table table-hover table-bordered mb-0">
-                <thead>
+              <table class="table table-hover table-bordered table-sm mb-0" style="font-size:12px;">
+                <thead class="thead-light">
                   <tr>
-                    <th style="width:40px;" class="text-center">#</th>
-                    <th>Order &amp; Ref ID</th>
-                    <th>Received At (IST)</th>
-                    <th>Buyer &amp; Ingress URL</th>
-                    <th>Seller &amp; Stock Route</th>
-                    <th>Mobile &amp; Operator</th>
-                    <th class="text-right">Amount (₹)</th>
-                    <th class="text-center">Rehit Status</th>
-                    <th>Operator Ref (Ope ID)</th>
-                    <th class="text-center">Status</th>
-                    <th class="text-center">Dispute</th>
-                    <th class="text-center">Action</th>
+                    <th>RECHARGE ID</th>
+                    <th>CLIENT ID</th>
+                    <th>TYPE</th>
+                    <th>REQ. / RESP. TIME</th>
+                    <th>DIFF</th>
                   </tr>
                 </thead>
                 <tbody>
-                  ${tableRowsHtml}
+                  ${(() => {
+                    if (!rows.length) {
+                      return '<tr><td colspan="5" class="text-center py-4 text-muted font-weight-bold">No recharge logs found.</td></tr>';
+                    }
+                    let stepCounter = 0;
+                    return rows.map((row) => {
+                      const payload = typeof row.response_payload === 'object' && row.response_payload !== null ? row.response_payload : {};
+                      const inbound = payload.inbound_request || {};
+                      const attempts = Array.isArray(payload.routing_attempts) ? payload.routing_attempts : [];
+                      const rchId = row.provider_reference || ('RCH-' + row.id.slice(0, 8).toUpperCase());
+                      const clientId = row.idempotency_key || '-';
+                      const reqTime = formatDateTime(inbound.received_at || row.created_at);
+                      const respTime = formatDateTime(row.updated_at || row.created_at);
+                      const diffSec = payload.duration_ms ? Math.max(0, Math.round(Number(payload.duration_ms) / 1000)) + ' sec' : '1 sec';
+                      const buyerRespJson = JSON.stringify({ status: row.status, number: row.mobile_number, amount: (Number(row.amount_minor || 0) / 100).toFixed(2), operator: row.operator_code, ref_id: clientId, ope_id: row.status === 'failed' ? '' : (row.provider_reference || ''), message: payload.message || '' });
+
+                      const steps = [];
+                      steps.push({
+                        type: `Request (${String(row.status || '').toUpperCase()})`,
+                        clientId,
+                        reqTime,
+                        respTime,
+                        diff: diffSec,
+                        url: inbound.url || `/webservices/api/recharge?number=${row.mobile_number || ''}&amount=${(Number(row.amount_minor || 0) / 100).toFixed(2)}&operator=${row.operator_code || ''}&ref_id=${clientId}`,
+                        reqData: JSON.stringify(inbound.params || { number: row.mobile_number, amount: (Number(row.amount_minor || 0) / 100).toFixed(2), operator: row.operator_code, ref_id: clientId }),
+                        respData: buyerRespJson,
+                        expandedByDefault: rows.length <= 3,
+                      });
+
+                      attempts.forEach((att, aIdx) => {
+                        const aMs = Number(att.latency_ms || 0);
+                        const aEnd = att.timestamp ? new Date(att.timestamp) : new Date(row.updated_at || row.created_at);
+                        const aStart = new Date(aEnd.getTime() - aMs);
+                        steps.push({
+                          type: `SupplierRequest #${att.attempt || (aIdx + 1)} (${att.seller_api_name || 'Seller'} - ${att.status || ''})`,
+                          clientId: '',
+                          reqTime: formatDateTime(aStart),
+                          respTime: formatDateTime(aEnd),
+                          diff: Math.max(0, Math.round(aMs / 1000)) + ' sec',
+                          url: att.target_url || '-',
+                          reqData: att.request_data || '-',
+                          respData: att.raw_response || att.message || '-',
+                          expandedByDefault: rows.length <= 3,
+                        });
+                      });
+
+                      if (row.dispute_status && row.dispute_status !== 'none') {
+                        steps.push({
+                          type: `Dispute (${String(row.dispute_status).toUpperCase()})`,
+                          clientId,
+                          reqTime: formatDateTime(row.dispute_created_at || row.updated_at),
+                          respTime: formatDateTime(row.dispute_resolved_at || row.updated_at),
+                          diff: '-',
+                          url: `/api/buyer/disputes`,
+                          reqData: row.dispute_reason || '-',
+                          respData: row.dispute_resolution_note || `Dispute Status: ${row.dispute_status}`,
+                          expandedByDefault: rows.length <= 3,
+                        });
+                      }
+
+                      return steps.map((st) => {
+                        const sid = `log-det-${++stepCounter}`;
+                        const isOpen = st.expandedByDefault;
+                        return `
+                          <tr>
+                            <td class="font-weight-bold text-dark">
+                              <button type="button" class="btn btn-xs ${isOpen ? 'btn-danger' : 'btn-primary'} mr-1 py-0 px-1 font-weight-bold"
+                                      onclick="var el=document.getElementById('${sid}'); if(el.style.display==='none'){el.style.display='table-row';this.textContent='-';this.className='btn btn-xs btn-danger mr-1 py-0 px-1 font-weight-bold';}else{el.style.display='none';this.textContent='+';this.className='btn btn-xs btn-primary mr-1 py-0 px-1 font-weight-bold';}">
+                                ${isOpen ? '-' : '+'}
+                              </button>
+                              <span class="font-monospace">${escapeHtml(rchId)}</span>
+                            </td>
+                            <td class="font-monospace">${escapeHtml(st.clientId)}</td>
+                            <td class="font-weight-bold">${escapeHtml(st.type)}</td>
+                            <td class="font-monospace" style="font-size:11px;">${escapeHtml(st.reqTime)}<br>${escapeHtml(st.respTime)}</td>
+                            <td class="font-weight-bold">${escapeHtml(st.diff)}</td>
+                          </tr>
+                          <tr id="${sid}" style="display:${isOpen ? 'table-row' : 'none'};background:#f8fafc;">
+                            <td colspan="5" class="p-2" style="font-size:11.5px;word-break:break-all;">
+                              <div><strong>Request/Response</strong></div>
+                              <div><strong>URL:</strong> <span class="font-monospace text-primary">${escapeHtml(st.url)}</span></div>
+                              <div><strong>RequestData:</strong> <span class="font-monospace">${escapeHtml(st.reqData)}</span></div>
+                              <div><strong>Response:</strong> <span class="font-monospace">${escapeHtml(st.respData)}</span></div>
+                            </td>
+                          </tr>
+                        `;
+                      }).join('');
+                    }).join('');
+                  })()}
                 </tbody>
               </table>
             </div>
