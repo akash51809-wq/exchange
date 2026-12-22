@@ -147,6 +147,8 @@ const {
   getP2aMarginSettings,
   getIstMonthYear,
   holdP2aSellerRedeemGst,
+  computeP2aRedeemGstPreview,
+  estimateMaxP2aRedeemableMinor,
   releasePayoutP2aGstHold,
   holdP2aBuyerBillingGst,
   releaseOrderP2aBuyerGstHold,
@@ -325,7 +327,7 @@ const {
 const { serveAdminUi } = createAdminStaticUi({ fs, fsp, path, adminUiRoot: ADMIN_UI_ROOT, adminAssetsRoot: ADMIN_ASSETS_ROOT, sendJson, db });
 const { sendUserKycPage } = createUserKycPage({ db });
 const { sendAdminKycListPage } = createAdminKycListPage({ db, decryptMobile });
-const { sendUserFundRedeemPage } = createUserFundRedeemPage({ db, formatMinorUnits, getGeneralSettings });
+const { sendUserFundRedeemPage } = createUserFundRedeemPage({ db, formatMinorUnits, getGeneralSettings, decryptServiceConfig });
 const { sendUserFundStatementPage } = createUserFundStatementPage({ db, formatMinorUnits });
 const { sendAdminBankApprovalPage } = createAdminBankApprovalPage({ db, decryptMobile });
 const { sendAdminPayoutRequestsPage } = createAdminPayoutRequestsPage({ db, formatMinorUnits });
@@ -8827,22 +8829,51 @@ async function handleRequest(request, response) {
           const currentBalance = isSeparate
             ? BigInt(wallet.seller_balance_minor || 0)
             : BigInt(wallet.balance_minor || 0);
+          const uMetaRes = await client.query('SELECT gst_type, state FROM users WHERE id = $1', [user.id]);
+          const uMeta = uMetaRes.rows[0] || {};
+          const p2aSettings = uMeta.gst_type === 'P2A' ? await getP2aMarginSettings(client, decryptServiceConfig) : null;
+          let estNewGstMinor = 0n;
+          if (uMeta.gst_type === 'P2A') {
+            const gstPrev = await computeP2aRedeemGstPreview(client, {
+              userId: user.id,
+              redeemAmountMinor: amountMinor,
+              createdAt: new Date(),
+              p2aSettings,
+              userState: uMeta.state || '',
+            });
+            estNewGstMinor = gstPrev ? BigInt(gstPrev.gstMinor || 0) : 0n;
+          }
 
-          if (totalDebitMinor > balanceInfo.availableForRedeemMinor || totalDebitMinor > currentBalance) {
+          if (
+            totalDebitMinor + estNewGstMinor > balanceInfo.availableForRedeemMinor
+            || totalDebitMinor + estNewGstMinor > currentBalance
+          ) {
+            const availCap = balanceInfo.availableForRedeemMinor < currentBalance
+              ? balanceInfo.availableForRedeemMinor
+              : currentBalance;
+            const budgetAfterCharge = availCap > chargeMinor ? availCap - chargeMinor : 0n;
+            const maxReqMinor = uMeta.gst_type === 'P2A'
+              ? await estimateMaxP2aRedeemableMinor(client, {
+                userId: user.id,
+                maxBudgetMinor: budgetAfterCharge,
+                createdAt: new Date(),
+                p2aSettings,
+                userState: uMeta.state || '',
+              })
+              : budgetAfterCharge;
             let errorMsg = `Insufficient redeemable balance. Payout amount ₹${(Number(amountMinor) / 100).toFixed(2)}`;
             if (chargeMinor > 0n) {
-              errorMsg += ` + ${mode} charge ₹${chargeRupees.toFixed(2)} (Total debit ₹${(Number(totalDebitMinor) / 100).toFixed(2)})`;
+              errorMsg += ` + ${mode} charge ₹${chargeRupees.toFixed(2)}`;
             }
-            errorMsg += ` exceeds available balance for redeem: ₹${balanceInfo.formatted.availableForRedeem}.`;
-            if (chargeMinor > 0n) {
-              const maxReqMinor = balanceInfo.availableForRedeemMinor > chargeMinor ? balanceInfo.availableForRedeemMinor - chargeMinor : 0n;
-              errorMsg += ` Maximum payout you can request after subtracting ${mode} charge is ₹${(Number(maxReqMinor) / 100).toFixed(2)}.`;
+            if (estNewGstMinor > 0n) {
+              errorMsg += ` + P2A Redeem GST reserve ₹${(Number(estNewGstMinor) / 100).toFixed(2)}`;
             }
+            errorMsg += ` exceeds your available balance (₹${balanceInfo.formatted.availableForRedeem}). Maximum redeemable amount right now is ₹${(Number(maxReqMinor) / 100).toFixed(2)}.`;
             if (balanceInfo.heldForRedeemMinor > 0n) {
-              errorMsg += ` (Recent sales hold: ₹${balanceInfo.formatted.heldForRedeem} - Policy: ${balanceInfo.policy.sellerSaleRedeemHoldMinutes} minutes hold)`;
+              errorMsg += ` (Recent sales hold: ₹${balanceInfo.formatted.heldForRedeem})`;
             }
             if (balanceInfo.activeLienMinor > 0n) {
-              errorMsg += ` (Active dispute lien hold: ₹${balanceInfo.formatted.activeLien})`;
+              errorMsg += ` (Existing Lean Wallet hold: ₹${balanceInfo.formatted.activeLien})`;
             }
             throw httpError(errorMsg, 400);
           }
@@ -8889,10 +8920,7 @@ async function handleRequest(request, response) {
           );
 
           // P2A Seller Redeem: calculate 18% reverse GST & 2% TDS and hold GST amount in Lean Wallet immediately
-          const uMetaRes = await client.query('SELECT gst_type, state FROM users WHERE id = $1', [user.id]);
-          const uMeta = uMetaRes.rows[0] || {};
           if (uMeta.gst_type === 'P2A') {
-            const p2aSettings = await getP2aMarginSettings(client, decryptServiceConfig);
             await holdP2aSellerRedeemGst(client, {
               userId: user.id,
               payoutId,

@@ -3,10 +3,10 @@
 const { escapeHtml, useFullWidthContainers } = require('../lib/page-utils');
 const { renderUserNavigation } = require('../config/user-panel-menu');
 const { addPanelChrome } = require('../lib/panel-chrome');
-const { getWalletMode, getSellerAvailableBalances } = require('../lib/wallet-helper');
+const { getWalletMode, getSellerAvailableBalances, estimateMaxP2aRedeemableMinor, formatRupees } = require('../lib/wallet-helper');
 const { getClientAmountWordsHelperScript } = require('../lib/amount-words');
 
-module.exports = function createUserFundRedeemPage({ db, formatMinorUnits, getGeneralSettings }) {
+module.exports = function createUserFundRedeemPage({ db, formatMinorUnits, getGeneralSettings, decryptServiceConfig }) {
 
   function formatTime12Hour(timeStr) {
     if (!timeStr) return '';
@@ -61,8 +61,23 @@ module.exports = function createUserFundRedeemPage({ db, formatMinorUnits, getGe
     const balanceData = await getSellerAvailableBalances(db, user.id);
     const walletMode = balanceData.walletMode;
     const isSeparate = walletMode === 'separate';
-    const balanceMinor = balanceData.availableForRedeemMinor;
-    const formattedBalance = `₹${balanceData.formatted.availableForRedeem}`;
+    let balanceMinor = balanceData.availableForRedeemMinor;
+    const uInfoRes = await db.query('SELECT gst_type, state FROM users WHERE id = $1', [user.id]).catch(() => ({ rows: [{}] }));
+    const uInfo = uInfoRes.rows[0] || {};
+    const isP2aUser = String(uInfo.gst_type || '').toUpperCase() === 'P2A';
+    let p2aReservedGstMinor = 0n;
+    if (isP2aUser && balanceMinor > 0n) {
+      const maxP2aMinor = await estimateMaxP2aRedeemableMinor(db, {
+        userId: user.id,
+        maxBudgetMinor: balanceMinor,
+        createdAt: new Date(),
+        decryptServiceConfig,
+        userState: uInfo.state || '',
+      }).catch(() => balanceMinor);
+      p2aReservedGstMinor = balanceMinor > maxP2aMinor ? balanceMinor - maxP2aMinor : 0n;
+      balanceMinor = maxP2aMinor;
+    }
+    const formattedBalance = `₹${formatRupees(balanceMinor)}`;
     const balanceRupees = (Number(balanceMinor) / 100).toFixed(2);
     const totalSellerFormatted = `₹${balanceData.formatted.sellerBalance}`;
     const heldRedeemFormatted = `₹${balanceData.formatted.heldForRedeem}`;
@@ -286,11 +301,12 @@ module.exports = function createUserFundRedeemPage({ db, formatMinorUnits, getGe
           <div>
             <div class="balance-title"><i class="fa fa-wallet mr-1"></i> ${isSeparate ? 'Available Seller Wallet Balance' : 'Available Wallet Balance'}</div>
             <h2 class="balance-val" id="dispUserBalance">${formattedBalance}</h2>
-            ${heldRedeemMinor > 0n || activeLienMinor > 0n ? `
+            ${heldRedeemMinor > 0n || activeLienMinor > 0n || p2aReservedGstMinor > 0n ? `
               <div class="mt-2 small text-light" style="background: rgba(0,0,0,0.22); padding: 6px 12px; border-radius: 6px; display: inline-block;">
                 <span class="mr-3">Total Seller Balance: <strong>${totalSellerFormatted}</strong></span>
                 ${heldRedeemMinor > 0n ? `<span class="badge badge-warning text-dark mr-2"><i class="fa fa-clock-o"></i> Sales Hold (${balanceData.policy.sellerSaleRedeemHoldMinutes}m): ${heldRedeemFormatted}</span>` : ''}
-                ${activeLienMinor > 0n ? `<a href="/wallet/lean" class="badge badge-danger text-white" style="text-decoration:none;"><i class="fa fa-lock"></i> Lean Wallet Hold: ${activeLienFormatted}</a>` : ''}
+                ${activeLienMinor > 0n ? `<a href="/wallet/lean" class="badge badge-danger text-white mr-2" style="text-decoration:none;"><i class="fa fa-lock"></i> Lean Wallet Hold: ${activeLienFormatted}</a>` : ''}
+                ${p2aReservedGstMinor > 0n ? `<span class="badge badge-info text-white"><i class="fa fa-percent"></i> P2A GST Reserve (Max Redeem Cap): ₹${formatRupees(p2aReservedGstMinor)}</span>` : ''}
               </div>
             ` : `
               <div class="small text-light">${isSeparate ? 'Dual Wallet Mode Active: Payout requests are debited directly from your Seller Wallet (Sales earnings).' : 'You can request payout of full or partial available balance'}</div>
