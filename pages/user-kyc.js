@@ -445,16 +445,26 @@ module.exports = function createUserKycPage({ db }) {
         const reader = new FileReader();
         reader.onload = function(evt) {
           const dataUrl = String(evt.target.result || '');
-          if (!/^data:image\\/(?:png|jpeg|jpg|webp);base64,/i.test(dataUrl)) {
-            alert('Invalid image format. Only PNG, JPG, JPEG, or WebP images are allowed.');
+          const isPdf = /^data:application\\/pdf;base64,/i.test(dataUrl);
+          const isImg = /^data:image\\/(?:png|jpeg|jpg|webp);base64,/i.test(dataUrl);
+          if (!isPdf && !isImg) {
+            alert('Invalid document format. Only JPG, PNG, JPEG, WebP images or PDF files are allowed.');
             input.value = '';
             return;
           }
           onDataReady(dataUrl);
           wrap.innerHTML = '';
-          const imgEl = document.createElement('img');
-          imgEl.src = dataUrl;
-          imgEl.className = 'doc-preview-img mb-2';
+          if (isPdf) {
+            const pdfIcon = document.createElement('i');
+            pdfIcon.className = 'fa fa-file-pdf-o text-danger mb-2 d-block';
+            pdfIcon.style.fontSize = '38px';
+            wrap.appendChild(pdfIcon);
+          } else {
+            const imgEl = document.createElement('img');
+            imgEl.src = dataUrl;
+            imgEl.className = 'doc-preview-img mb-2';
+            wrap.appendChild(imgEl);
+          }
           const nameEl = document.createElement('div');
           nameEl.className = 'small text-success font-weight-bold';
           nameEl.innerHTML = '<i class="fa fa-check-circle"></i> ';
@@ -462,7 +472,6 @@ module.exports = function createUserKycPage({ db }) {
           const hintEl = document.createElement('small');
           hintEl.className = 'text-muted d-block';
           hintEl.textContent = 'Click to change';
-          wrap.appendChild(imgEl);
           wrap.appendChild(nameEl);
           wrap.appendChild(hintEl);
         };
@@ -480,15 +489,37 @@ module.exports = function createUserKycPage({ db }) {
     setupFileInput('fileAadharBack', 'previewWrapAadharBack', function(d) { aadharBackData = d; });
     setupFileInput('filePanCard', 'previewWrapPanCard', function(d) { panCardData = d; });
 
-    // Open image viewer modal
+    // Open image/PDF viewer modal
     window.openDocPreview = function(url, title) {
       const safeUrl = String(url || '');
-      if (!/^data:image\\/(?:png|jpeg|jpg|webp);base64,/i.test(safeUrl)) return;
+      const isPdf = /^data:application\\/pdf;base64,/i.test(safeUrl);
+      const isImg = /^data:image\\/(?:png|jpeg|jpg|webp);base64,/i.test(safeUrl);
+      if (!isPdf && !isImg) return;
       document.getElementById('docPreviewTitle').textContent = title || 'Document Preview';
       const img = document.getElementById('docPreviewImage');
-      img.src = safeUrl;
+      let pdfFrame = document.getElementById('docPreviewPdfFrame');
+      if (isPdf) {
+        img.style.display = 'none';
+        if (!pdfFrame) {
+          pdfFrame = document.createElement('iframe');
+          pdfFrame.id = 'docPreviewPdfFrame';
+          pdfFrame.style.width = '100%';
+          pdfFrame.style.height = '500px';
+          pdfFrame.style.border = '0';
+          img.parentNode.appendChild(pdfFrame);
+        }
+        pdfFrame.style.display = 'block';
+        pdfFrame.src = safeUrl;
+      } else {
+        if (pdfFrame) pdfFrame.style.display = 'none';
+        img.style.display = 'block';
+        img.src = safeUrl;
+      }
       const downloadBtn = document.getElementById('docPreviewDownloadBtn');
-      if (downloadBtn) downloadBtn.href = safeUrl;
+      if (downloadBtn) {
+        downloadBtn.href = safeUrl;
+        downloadBtn.download = isPdf ? 'kyc-document.pdf' : 'kyc-document.png';
+      }
       $('#docPreviewModal').modal('show');
     };
 
@@ -603,7 +634,7 @@ module.exports = function createUserKycPage({ db }) {
       'x-content-type-options': 'nosniff',
       'x-frame-options': 'DENY',
       'referrer-policy': 'no-referrer',
-      'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
+      'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
     });
     response.end(await addPanelChrome(fullHtml, { role: 'user', userId: user.id, db, currentPath: '/kyc' }));
   }

@@ -441,17 +441,39 @@ module.exports = function createAdminKycListPage({ db, decryptMobile }) {
       }
 
       const safeSrc = String(src || '');
-      if (!/^data:image\\/(?:png|jpeg|jpg|webp);base64,/i.test(safeSrc)) {
-        alert('Invalid or unsupported image document format.');
+      const isPdf = /^data:application\\/pdf;base64,/i.test(safeSrc);
+      const isImg = /^data:image\\/(?:png|jpeg|jpg|webp);base64,/i.test(safeSrc);
+      if (!isPdf && !isImg) {
+        alert('Invalid or unsupported document format.');
         return;
       }
 
       document.getElementById('adminDocTitle').textContent = title;
       document.getElementById('adminDocUser').textContent = 'User: ' + rec.userName;
       const img = document.getElementById('adminDocImage');
-      img.src = safeSrc;
+      let pdfFrame = document.getElementById('adminDocPdfFrame');
+      if (isPdf) {
+        img.style.display = 'none';
+        if (!pdfFrame) {
+          pdfFrame = document.createElement('iframe');
+          pdfFrame.id = 'adminDocPdfFrame';
+          pdfFrame.style.width = '100%';
+          pdfFrame.style.height = '520px';
+          pdfFrame.style.border = '0';
+          img.parentNode.appendChild(pdfFrame);
+        }
+        pdfFrame.style.display = 'block';
+        pdfFrame.src = safeSrc;
+      } else {
+        if (pdfFrame) pdfFrame.style.display = 'none';
+        img.style.display = 'block';
+        img.src = safeSrc;
+      }
       const dlBtn = document.getElementById('adminDocDownloadBtn');
-      if (dlBtn) dlBtn.href = safeSrc;
+      if (dlBtn) {
+        dlBtn.href = safeSrc;
+        dlBtn.download = isPdf ? 'kyc-document.pdf' : 'kyc-document.png';
+      }
 
       $('#adminDocModal').modal('show');
     };
@@ -562,7 +584,7 @@ module.exports = function createAdminKycListPage({ db, decryptMobile }) {
       'x-content-type-options': 'nosniff',
       'x-frame-options': 'DENY',
       'referrer-policy': 'no-referrer',
-      'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
+      'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
     });
     response.end(await addPanelChrome(html, { role: 'admin', userId: admin.id, db, currentPath: '/admin/users/pending-kyc' }));
   }

@@ -9923,35 +9923,47 @@ async function handleRequest(request, response) {
           [session.id]
         );
         if (aadharFront) {
-          const parsedFront = decodeAndValidateUpload({
-            base64Input: aadharFront,
-            allowPdf: false,
-            allowImages: true,
-            maxBytes: 5 * 1024 * 1024,
-          });
-          aadharFront = `data:${parsedFront.mime};base64,${parsedFront.buffer.toString('base64')}`;
+          try {
+            const parsedFront = decodeAndValidateUpload({
+              base64Input: aadharFront,
+              allowPdf: true,
+              allowImages: true,
+              maxBytes: 5 * 1024 * 1024,
+            });
+            aadharFront = `data:${parsedFront.mime};base64,${parsedFront.buffer.toString('base64')}`;
+          } catch (upErr) {
+            throw httpError(`Aadhaar Front: ${upErr.message || 'Only JPG, PNG, WEBP, or PDF files are allowed.'}`, 400);
+          }
         } else if (existingKyc.rows[0]?.aadhar_front_data) {
           aadharFront = existingKyc.rows[0].aadhar_front_data;
         }
         if (aadharBack) {
-          const parsedBack = decodeAndValidateUpload({
-            base64Input: aadharBack,
-            allowPdf: false,
-            allowImages: true,
-            maxBytes: 5 * 1024 * 1024,
-          });
-          aadharBack = `data:${parsedBack.mime};base64,${parsedBack.buffer.toString('base64')}`;
+          try {
+            const parsedBack = decodeAndValidateUpload({
+              base64Input: aadharBack,
+              allowPdf: true,
+              allowImages: true,
+              maxBytes: 5 * 1024 * 1024,
+            });
+            aadharBack = `data:${parsedBack.mime};base64,${parsedBack.buffer.toString('base64')}`;
+          } catch (upErr) {
+            throw httpError(`Aadhaar Back: ${upErr.message || 'Only JPG, PNG, WEBP, or PDF files are allowed.'}`, 400);
+          }
         } else if (existingKyc.rows[0]?.aadhar_back_data) {
           aadharBack = existingKyc.rows[0].aadhar_back_data;
         }
         if (panCard) {
-          const parsedPan = decodeAndValidateUpload({
-            base64Input: panCard,
-            allowPdf: false,
-            allowImages: true,
-            maxBytes: 5 * 1024 * 1024,
-          });
-          panCard = `data:${parsedPan.mime};base64,${parsedPan.buffer.toString('base64')}`;
+          try {
+            const parsedPan = decodeAndValidateUpload({
+              base64Input: panCard,
+              allowPdf: true,
+              allowImages: true,
+              maxBytes: 5 * 1024 * 1024,
+            });
+            panCard = `data:${parsedPan.mime};base64,${parsedPan.buffer.toString('base64')}`;
+          } catch (upErr) {
+            throw httpError(`PAN Card: ${upErr.message || 'Only JPG, PNG, WEBP, or PDF files are allowed.'}`, 400);
+          }
         } else if (existingKyc.rows[0]?.pan_card_data) {
           panCard = existingKyc.rows[0].pan_card_data;
         }
