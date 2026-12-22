@@ -441,7 +441,7 @@ module.exports = function createAdminKycListPage({ db, decryptMobile }) {
       }
 
       const safeSrc = String(src || '');
-      if (!/^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(safeSrc)) {
+      if (!/^data:image\\/(?:png|jpeg|jpg|webp);base64,/i.test(safeSrc)) {
         alert('Invalid or unsupported image document format.');
         return;
       }

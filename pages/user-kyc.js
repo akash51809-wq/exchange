@@ -445,7 +445,7 @@ module.exports = function createUserKycPage({ db }) {
         const reader = new FileReader();
         reader.onload = function(evt) {
           const dataUrl = String(evt.target.result || '');
-          if (!/^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(dataUrl)) {
+          if (!/^data:image\\/(?:png|jpeg|jpg|webp);base64,/i.test(dataUrl)) {
             alert('Invalid image format. Only PNG, JPG, JPEG, or WebP images are allowed.');
             input.value = '';
             return;
@@ -483,7 +483,7 @@ module.exports = function createUserKycPage({ db }) {
     // Open image viewer modal
     window.openDocPreview = function(url, title) {
       const safeUrl = String(url || '');
-      if (!/^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(safeUrl)) return;
+      if (!/^data:image\\/(?:png|jpeg|jpg|webp);base64,/i.test(safeUrl)) return;
       document.getElementById('docPreviewTitle').textContent = title || 'Document Preview';
       const img = document.getElementById('docPreviewImage');
       img.src = safeUrl;
@@ -580,6 +580,7 @@ module.exports = function createUserKycPage({ db }) {
         } catch (err) {
           errorBox.textContent = err.message;
           errorBox.style.display = 'block';
+          errorBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
           submitBtn.disabled = false;
           submitBtn.innerHTML = '<i class="fa fa-upload mr-1"></i> Submit KYC Application';
         }
