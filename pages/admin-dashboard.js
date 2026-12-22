@@ -61,6 +61,7 @@ module.exports = function createAdminDashboardPage({
       userStatsRes,
       topSellersRes,
       topBuyersRes,
+      purchaseMetricsRes,
     ] = await Promise.all([
       // 1+7. Combined Recharge Orders Metrics (All-time Pending + Today Stats in 1 scan)
       db.query(`
@@ -190,6 +191,17 @@ module.exports = function createAdminDashboardPage({
         ORDER BY txn_volume_minor DESC
         LIMIT 10
       `, [startOfDay, endOfDay]).catch(() => ({ rows: [] })),
+      db.query(`
+        SELECT
+          (SELECT COUNT(*)::int FROM wallet_fund_requests WHERE (created_at >= $1 AND created_at <= $2) OR (reviewed_at >= $1 AND reviewed_at <= $2)) AS total_req_count,
+          (SELECT COALESCE(SUM(amount_minor), 0)::bigint FROM wallet_fund_requests WHERE status = 'approved' AND COALESCE(reviewed_at, created_at) >= $1 AND COALESCE(reviewed_at, created_at) <= $2) AS approved_minor,
+          (SELECT COUNT(*)::int FROM wallet_fund_requests WHERE status = 'approved' AND COALESCE(reviewed_at, created_at) >= $1 AND COALESCE(reviewed_at, created_at) <= $2) AS approved_count,
+          (SELECT COALESCE(SUM(amount_minor), 0)::bigint FROM wallet_fund_requests WHERE status = 'pending' AND created_at >= $1 AND created_at <= $2) AS pending_minor,
+          (SELECT COUNT(*)::int FROM wallet_fund_requests WHERE status = 'pending' AND created_at >= $1 AND created_at <= $2) AS pending_count,
+          (SELECT COUNT(*)::int FROM wallet_fund_requests WHERE status = 'rejected' AND COALESCE(reviewed_at, created_at) >= $1 AND COALESCE(reviewed_at, created_at) <= $2) AS rejected_count,
+          (SELECT COALESCE(SUM(amount_minor), 0)::bigint FROM wallet_entries WHERE entry_type = 'credit' AND reference_type = 'manual_admin_update' AND created_at >= $1 AND created_at <= $2) AS manual_minor,
+          (SELECT COUNT(*)::int FROM wallet_entries WHERE entry_type = 'credit' AND reference_type = 'manual_admin_update' AND created_at >= $1 AND created_at <= $2) AS manual_count
+      `, [startOfDay, endOfDay]).catch(() => ({ rows: [{}] })),
     ]);
 
     // Data extraction
@@ -807,26 +819,37 @@ module.exports = function createAdminDashboardPage({
               </div>
             </div>
 
-            <!-- Card 2: Today Purchase -->
+            <!-- Card 2: Today Purchase (Fund Requests Approved + Admin Manual Credits Today) -->
+            ${(() => {
+              const pr = (purchaseMetricsRes && purchaseMetricsRes.rows && purchaseMetricsRes.rows[0]) || {};
+              const appMinor = BigInt(pr.approved_minor || 0);
+              const manMinor = BigInt(pr.manual_minor || 0);
+              const totPurchaseMinor = appMinor + manMinor;
+              const totPurchaseCount = Number(pr.approved_count || 0) + Number(pr.manual_count || 0);
+              const pendPurCount = Number(pr.pending_count || 0);
+              const pendPurMinor = BigInt(pr.pending_minor || 0);
+              const rejPurCount = Number(pr.rejected_count || 0);
+              return `
             <div class="core-card" style="border-left: 3px solid #10b981;">
               <div class="core-card-header">
                 <h3 class="core-card-title text-success"><i class="fa fa-shopping-cart"></i> Today Purchase</h3>
-                <a href="/admin/reports/buyer-daybook" class="badge badge-light border text-success" style="font-size:10.5px;">Buyer Daybook &rarr;</a>
+                <a href="/admin/payment/fund-requests" class="badge badge-light border text-success" style="font-size:10.5px;">Fund Requests &rarr;</a>
               </div>
               <div class="core-main-stat">
-                <span class="core-big-rupee text-success">₹${formatRupeesFromMinor(successVolMinor)}</span>
-                <span class="core-big-count">${successTxns.toLocaleString('en-IN')} Executed</span>
+                <span class="core-big-rupee text-success">₹${formatRupeesFromMinor(totPurchaseMinor)}</span>
+                <span class="core-big-count">${totPurchaseCount.toLocaleString('en-IN')} Approved</span>
               </div>
               <div class="d-flex align-items-center justify-content-between mb-1" style="font-size:11px;">
-                <span class="text-muted">Purchase Cost: <b>₹${formatRupeesFromMinor(purchaseCostMinor)}</b></span>
-                <span class="text-success font-weight-bold">Margin: ₹${formatRupeesFromMinor(purchaseMarginMinor)} (${marginPercent}%)</span>
+                <span class="text-success">Fund Req: <b>₹${formatRupeesFromMinor(appMinor)}</b> (${Number(pr.approved_count || 0)})</span>
+                <span class="text-primary">Direct Add: <b>₹${formatRupeesFromMinor(manMinor)}</b> (${Number(pr.manual_count || 0)})</span>
               </div>
               <div class="core-pill-row">
-                <span class="core-mini-pill text-dark" title="Active buyers making purchases"><i class="fa fa-users text-primary"></i> Buyers: <b>${activeBuyers} Active</b></span>
-                <span class="core-mini-pill text-success" title="Net margin earned"><i class="fa fa-line-chart"></i> Margin: <b>₹${formatRupeesFromMinor(purchaseMarginMinor)}</b></span>
-                <span class="core-mini-pill text-info" title="Overall Success Ratio"><i class="fa fa-pie-chart"></i> Ratio: <b>${txnSuccessRate}%</b></span>
+                <span class="core-mini-pill text-success"><i class="fa fa-check"></i> Added: <b>${totPurchaseCount}</b></span>
+                <span class="core-mini-pill text-warning"><i class="fa fa-clock-o"></i> Pending: <b>${pendPurCount}</b> (₹${formatRupeesFromMinor(pendPurMinor)})</span>
+                <span class="core-mini-pill text-danger"><i class="fa fa-ban"></i> Rejected: <b>${rejPurCount}</b></span>
               </div>
-            </div>
+            </div>`;
+            })()}
 
             <!-- Card 3: Today Redeem -->
             <div class="core-card" style="border-left: 3px solid #8b5cf6;">
