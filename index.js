@@ -757,7 +757,7 @@ const DATABASE_SCHEMA = `
   CREATE INDEX IF NOT EXISTS wallet_fund_requests_user_created_idx ON wallet_fund_requests (user_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS wallet_fund_requests_status_created_idx ON wallet_fund_requests (status, created_at DESC);
   CREATE INDEX IF NOT EXISTS wallet_fund_requests_account_hash_idx ON wallet_fund_requests (user_id, source_account_hash);
-  CREATE INDEX IF NOT EXISTS wallet_fund_requests_transaction_hash_idx ON wallet_fund_requests (user_id, transaction_id_hash);
+  CREATE INDEX IF NOT EXISTS wallet_fund_requests_user_txn_hash_idx ON wallet_fund_requests (user_id, transaction_id_hash);
 
   CREATE TABLE IF NOT EXISTS admin_bank_accounts (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -828,8 +828,6 @@ const DATABASE_SCHEMA = `
   ALTER TABLE operator_definitions ADD COLUMN IF NOT EXISTS minimum_margin_percent NUMERIC(5,2) DEFAULT 0.00;
   ALTER TABLE operator_definitions ADD COLUMN IF NOT EXISTS maximum_margin_percent NUMERIC(5,2) DEFAULT 100.00;
   CREATE UNIQUE INDEX IF NOT EXISTS operator_definitions_code_lower_unique ON operator_definitions (lower(operator_code));
-
-  CREATE UNIQUE INDEX IF NOT EXISTS wallet_fund_requests_txn_hash_unique ON wallet_fund_requests (transaction_id_hash) WHERE transaction_id_hash IS NOT NULL;
 
   CREATE TABLE IF NOT EXISTS seller_api_integration_requests (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1508,6 +1506,44 @@ async function migrateSecurityHardeningData(client) {
         k.pan_masked || maskPan(plainPan),
       ],
     );
+  }
+
+  // 3) Enforce UNIQUE index on wallet_fund_requests(transaction_id_hash) safely without auto-deleting any duplicate records
+  const idxCheck = await client.query(
+    `SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'wallet_fund_requests' AND indexname = 'wallet_fund_requests_transaction_hash_idx'`,
+  );
+  const currentDef = String(idxCheck.rows[0]?.indexdef || '');
+  const isAlreadyTargetUnique = /CREATE UNIQUE INDEX/i.test(currentDef)
+    && /\(transaction_id_hash\)/i.test(currentDef)
+    && !/\(user_id,\s*transaction_id_hash\)/i.test(currentDef)
+    && /btrim\(transaction_id_hash\)\s*<>\s*''::text/i.test(currentDef);
+
+  if (!isAlreadyTargetUnique) {
+    const dupUtrs = await client.query(
+      `SELECT transaction_id_hash, COUNT(*)::int AS dup_count,
+              array_agg(id ORDER BY created_at ASC) AS record_ids
+       FROM wallet_fund_requests
+       WHERE transaction_id_hash IS NOT NULL AND btrim(transaction_id_hash) <> ''
+       GROUP BY transaction_id_hash
+       HAVING COUNT(*) > 1`,
+    );
+
+    if (dupUtrs.rowCount > 0) {
+      // Safe non-destructive handling: NEVER auto-delete duplicate records; log exact conflicts for manual admin review
+      console.error(
+        `[UTR Migration] Found ${dupUtrs.rowCount} duplicate transaction_id_hash group(s) in wallet_fund_requests. ` +
+        'No records were auto-deleted. Resolve duplicates manually, then restart to upgrade wallet_fund_requests_transaction_hash_idx to UNIQUE.',
+        JSON.stringify(dupUtrs.rows),
+      );
+    } else {
+      await client.query('DROP INDEX IF EXISTS wallet_fund_requests_txn_hash_unique');
+      await client.query('DROP INDEX IF EXISTS wallet_fund_requests_transaction_hash_idx');
+      await client.query(
+        `CREATE UNIQUE INDEX IF NOT EXISTS wallet_fund_requests_transaction_hash_idx
+         ON wallet_fund_requests (transaction_id_hash)
+         WHERE transaction_id_hash IS NOT NULL AND btrim(transaction_id_hash) <> ''`,
+      );
+    }
   }
 }
 
@@ -3066,7 +3102,7 @@ async function createFundRequest(request, response) {
     [txnHash]
   );
   if (existingTxn.rowCount > 0) {
-    throw httpError('This UTR / Transaction ID has already been used and cannot be submitted again.', 400);
+    throw httpError('This UTR / Transaction ID has already been used and cannot be submitted again.', 409);
   }
 
   let proofMime = null;
@@ -3105,7 +3141,7 @@ async function createFundRequest(request, response) {
     );
   } catch (err) {
     if (err && err.code === '23505') {
-      throw httpError('This UTR / Transaction ID has already been used and cannot be submitted again.', 400);
+      throw httpError('This UTR / Transaction ID has already been used and cannot be submitted again.', 409);
     }
     throw err;
   }
