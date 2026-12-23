@@ -139,7 +139,7 @@
             <div class="user-modal-success" id="configApiSuccess"></div>
 
             <div class="form-group mb-3">
-              <label class="font-weight-bold">API Token (SHA-256 Hashed, Bearer Auth Only)</label>
+              <label class="font-weight-bold">API Token (SHA-256 Hashed)</label>
               <div class="mb-2 small">
                 Current Status: <span id="configTokenStatusBadge" class="badge ${hasApiToken ? 'badge-success' : 'badge-danger'}">${hasApiToken ? `Active (${escape(apiTokenPrefix || 'Set')})` : 'Revoked / Not Generated'}</span>
               </div>
@@ -151,7 +151,7 @@
                   <button class="btn btn-outline-danger" type="button" id="btnRevokeToken" title="Revoke Existing API Token"><i class="fa fa-ban"></i> Revoke</button>
                 </div>
               </div>
-              <small class="text-muted">Tokens are stored as SHA-256 hashes (never plaintext) and must be passed in <code>Authorization: Bearer &lt;token&gt;</code> header.</small>
+              <small class="text-muted">Tokens are stored as SHA-256 hashes (never plaintext) and work in both URL <code>?api_token=...</code> and <code>Authorization: Bearer &lt;token&gt;</code> header.</small>
             </div>
 
             <div class="form-group mb-3">

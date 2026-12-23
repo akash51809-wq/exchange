@@ -145,11 +145,11 @@ module.exports = function createUserSettingPage({ db, readJson, checkSameOrigin,
               </div>
             </div>
 
-            <!-- Buyer API Token Management (SHA-256 Hashed, Header-Only Bearer Auth) -->
+            <!-- Buyer API Token Management (SHA-256 Hashed) -->
             <div class="card shadow-sm border-0 mt-3">
               <div class="card-header bg-white border-bottom py-3 d-flex justify-content-between align-items-center">
                 <h5 class="card-title mb-0 font-weight-bold text-dark" style="font-size:15px;">
-                  <i class="fa fa-key text-primary mr-1"></i> API Token Management (Bearer Auth Only)
+                  <i class="fa fa-key text-primary mr-1"></i> API Token Management (SHA-256 Protected)
                 </h5>
                 <span id="tokenStatusBadge" class="badge ${hasActiveApiToken ? 'badge-success' : 'badge-danger'} px-3 py-1" style="font-size:12px;">
                   ${hasActiveApiToken ? `Active (${escapeHtml(tokenPrefix || 'Hashed')})` : (u.api_token_revoked_at ? 'Revoked' : 'Not Generated')}
@@ -157,7 +157,7 @@ module.exports = function createUserSettingPage({ db, readJson, checkSameOrigin,
               </div>
               <div class="card-body">
                 <div class="alert alert-info py-2 small mb-3">
-                  <i class="fa fa-shield mr-1"></i> Security Policy: API tokens are stored ONLY as <strong>SHA-256 hashes</strong> in the database and are accepted ONLY via HTTP header <code>Authorization: Bearer &lt;token&gt;</code> (never in URL parameters).
+                  <i class="fa fa-shield mr-1"></i> Security Policy: API tokens are stored ONLY as <strong>SHA-256 hashes</strong> in the database. You can pass your token via URL parameter <code>?api_token=...</code> or <code>Authorization: Bearer &lt;token&gt;</code> header.
                 </div>
                 <div id="tokenAlertBox" class="alert" style="display:none;"></div>
                 <div id="newTokenRevealBox" class="alert alert-success border mb-3" style="display:none;">
@@ -178,7 +178,8 @@ module.exports = function createUserSettingPage({ db, readJson, checkSameOrigin,
                   </button>
                 </div>
                 <div class="mt-3 p-2 bg-light border rounded small font-monospace">
-                  <div><strong>Header Example:</strong> Authorization: Bearer YOUR_API_TOKEN</div>
+                  <div><strong>URL Example:</strong> /webservices/api/recharge?username=${escapeHtml(u.username || '')}&amp;api_token=YOUR_API_TOKEN&amp;number=...</div>
+                  <div class="mt-1"><strong>Header Option:</strong> Authorization: Bearer YOUR_API_TOKEN</div>
                 </div>
               </div>
             </div>
