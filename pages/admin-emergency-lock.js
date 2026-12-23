@@ -27,7 +27,7 @@ module.exports = function createAdminEmergencyLockPage({
   async function loadControlOptions() {
     const [usersRes, opsRes, apisRes] = await Promise.all([
       db.query(
-        `SELECT id, username, name, business_name, status, api_token
+        `SELECT id, username, name, business_name, status, api_token_hash, api_token_prefix, api_token_revoked_at
          FROM users
          WHERE role = 'user' AND deleted_at IS NULL
          ORDER BY username ASC
@@ -69,7 +69,9 @@ module.exports = function createAdminEmergencyLockPage({
         name: u.name || '',
         businessName: u.business_name || '',
         status: u.status || 'active',
-        apiToken: u.api_token || '',
+        apiTokenHash: u.api_token_hash || '',
+        apiTokenPrefix: u.api_token_prefix || '',
+        apiTokenRevoked: Boolean(u.api_token_revoked_at),
       })),
       services: Array.from(serviceSet.entries()).map(([key, label]) => ({ key, label })),
       operators: (opsRes.rows || []).map((op) => ({
@@ -135,9 +137,10 @@ module.exports = function createAdminEmergencyLockPage({
 
     const userRowsHtml = options.users.map((u) => {
       const checked = userSet.has(u.id.toLowerCase()) || userSet.has(u.username.toLowerCase()) ? 'checked' : '';
-      const maskedToken = u.apiToken ? `${u.apiToken.slice(0, 8)}...` : 'No Token';
+      const maskedToken = (!u.apiTokenRevoked && u.apiTokenPrefix) ? u.apiTokenPrefix : (u.apiTokenRevoked ? 'Revoked' : 'No Token');
+      const lockTarget = (!u.apiTokenRevoked && u.apiTokenHash) ? u.apiTokenHash : '';
       return `
-        <tr class="filter-user-row" data-search="${escapeHtml(`${u.username} ${u.name} ${u.businessName} ${u.apiToken}`.toLowerCase())}">
+        <tr class="filter-user-row" data-search="${escapeHtml(`${u.username} ${u.name} ${u.businessName} ${u.apiTokenPrefix}`.toLowerCase())}">
           <td class="text-center" style="width:42px;">
             <input type="checkbox" class="chk-lock-user" value="${escapeHtml(u.id)}" ${checked}>
           </td>
@@ -147,7 +150,7 @@ module.exports = function createAdminEmergencyLockPage({
           </td>
           <td class="small font-monospace">
             ${escapeHtml(maskedToken)}
-            ${u.apiToken ? `<button type="button" class="btn btn-xs btn-outline-danger ml-1 btn-add-key-lock" data-key="${escapeHtml(u.apiToken)}" title="Add this API Key to Key Lock"><i class="fa fa-key"></i> Lock Key</button>` : ''}
+            ${lockTarget ? `<button type="button" class="btn btn-xs btn-outline-danger ml-1 btn-add-key-lock" data-key="${escapeHtml(lockTarget)}" title="Add this API Key SHA-256 Hash to Key Lock"><i class="fa fa-key"></i> Lock Key</button>` : ''}
           </td>
           <td class="text-center">
             <span class="badge ${u.status === 'active' ? 'badge-success' : 'badge-secondary'}">${escapeHtml(u.status)}</span>
@@ -357,8 +360,8 @@ module.exports = function createAdminEmergencyLockPage({
                   <button type="button" class="btn btn-xs btn-outline-secondary" id="btnClearKeys">Clear All</button>
                 </div>
                 <div class="card-body">
-                  <label class="small text-muted mb-1">Enter API Keys/Tokens to block (one per line or comma-separated):</label>
-                  <textarea id="disabledApiKeysText" class="form-control font-monospace small" rows="4" placeholder="tok_abc123...">${escapeHtml(config.disabledApiKeys.join('\n'))}</textarea>
+                  <label class="small text-muted mb-1">Enter API Key SHA-256 hashes (or raw keys) to block (one per line or comma-separated):</label>
+                  <textarea id="disabledApiKeysText" class="form-control font-monospace small" rows="4" placeholder="sha256_hash_or_tok_...">${escapeHtml(config.disabledApiKeys.join('\n'))}</textarea>
                 </div>
               </div>
             </div>

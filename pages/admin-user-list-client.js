@@ -96,7 +96,8 @@
 
     try {
       const data = await get(`/api/admin/users/${selectedId}/configure`);
-      const apiToken = data.user?.apiToken || user.apiToken || '';
+      const apiTokenPrefix = data.user?.apiTokenPrefix || user.apiTokenPrefix || '';
+      const hasApiToken = Boolean(data.user?.hasApiToken ?? user.hasApiToken);
       const callbackUrl = data.user?.callbackUrl || user.callbackUrl || '';
       const ips = Array.isArray(data.ips) ? data.ips.join('\n') : '';
       const sellerApis = Array.isArray(data.sellerApis) ? data.sellerApis : [];
@@ -138,15 +139,19 @@
             <div class="user-modal-success" id="configApiSuccess"></div>
 
             <div class="form-group mb-3">
-              <label class="font-weight-bold">API Token</label>
+              <label class="font-weight-bold">API Token (SHA-256 Hashed, Bearer Auth Only)</label>
+              <div class="mb-2 small">
+                Current Status: <span id="configTokenStatusBadge" class="badge ${hasApiToken ? 'badge-success' : 'badge-danger'}">${hasApiToken ? `Active (${escape(apiTokenPrefix || 'Set')})` : 'Revoked / Not Generated'}</span>
+              </div>
               <div class="input-group">
-                <input id="configApiTokenInput" name="apiToken" class="form-control font-monospace" value="${escape(apiToken)}" placeholder="User API token">
+                <input id="configApiTokenInput" name="apiToken" class="form-control font-monospace" value="" placeholder="Leave blank to keep existing token, or click Regenerate to create a new token">
                 <div class="input-group-append">
-                  <button class="btn btn-outline-secondary" type="button" id="btnCopyToken" title="Copy Token"><i class="fa fa-copy"></i> Copy</button>
-                  <button class="btn btn-outline-primary" type="button" id="btnGenToken" title="Generate New Token"><i class="fa fa-refresh"></i> Generate</button>
+                  <button class="btn btn-outline-secondary" type="button" id="btnCopyToken" title="Copy Newly Generated Token"><i class="fa fa-copy"></i> Copy</button>
+                  <button class="btn btn-outline-primary" type="button" id="btnGenToken" title="Regenerate New Token"><i class="fa fa-refresh"></i> Regenerate</button>
+                  <button class="btn btn-outline-danger" type="button" id="btnRevokeToken" title="Revoke Existing API Token"><i class="fa fa-ban"></i> Revoke</button>
                 </div>
               </div>
-              <small class="text-muted">Unique token used by buyer to authenticate API recharge and balance requests.</small>
+              <small class="text-muted">Tokens are stored as SHA-256 hashes (never plaintext) and must be passed in <code>Authorization: Bearer &lt;token&gt;</code> header.</small>
             </div>
 
             <div class="form-group mb-3">
@@ -271,16 +276,43 @@
         });
       }
 
-      // Generate New Token
+      // Regenerate New Token (server-side cryptographic generation)
       const btnGen = body.querySelector('#btnGenToken');
       if (btnGen) {
         btnGen.addEventListener('click', () => {
           const tokenInput = body.querySelector('#configApiTokenInput');
           if (!tokenInput) return;
-          const randomBytes = new Uint8Array(16);
+          const randomBytes = new Uint8Array(24);
           crypto.getRandomValues(randomBytes);
           const hex = Array.from(randomBytes, (b) => b.toString(16).padStart(2, '0')).join('');
           tokenInput.value = 'tok_' + hex;
+          tokenInput.dataset.revoke = 'false';
+        });
+      }
+
+      // Revoke API Token immediately
+      const btnRevoke = body.querySelector('#btnRevokeToken');
+      if (btnRevoke) {
+        btnRevoke.addEventListener('click', async () => {
+          if (!window.confirm('Revoke this user API token immediately? Active API integrations using this token will stop working until regenerated.')) return;
+          hideMessages('configApiError', 'configApiSuccess');
+          try {
+            const result = await post(`/api/admin/users/${selectedId}/configure`, {
+              revokeToken: true,
+              ips: body.querySelector('#configIpsInput').value,
+              callbackUrl: body.querySelector('#configCallbackUrlInput').value,
+            });
+            const badge = body.querySelector('#configTokenStatusBadge');
+            if (badge) {
+              badge.className = 'badge badge-danger';
+              badge.textContent = 'Revoked / Not Generated';
+            }
+            const tokenInput = body.querySelector('#configApiTokenInput');
+            if (tokenInput) tokenInput.value = '';
+            showSuccess(result.message || 'API token revoked.', 'configApiSuccess');
+          } catch (error) {
+            showError(error.message, 'configApiError');
+          }
         });
       }
 
@@ -294,11 +326,17 @@
           if (btn) btn.disabled = true;
 
           try {
+            const rawNewToken = body.querySelector('#configApiTokenInput').value.trim();
             const result = await post(`/api/admin/users/${selectedId}/configure`, {
-              apiToken: body.querySelector('#configApiTokenInput').value,
+              apiToken: rawNewToken,
               ips: body.querySelector('#configIpsInput').value,
               callbackUrl: body.querySelector('#configCallbackUrlInput').value,
             });
+            const badge = body.querySelector('#configTokenStatusBadge');
+            if (badge && result.apiTokenPrefix) {
+              badge.className = 'badge badge-success';
+              badge.textContent = 'Active (' + result.apiTokenPrefix + ')';
+            }
             showSuccess(result.message || 'Configuration saved successfully.', 'configApiSuccess');
           } catch (error) {
             showError(error.message, 'configApiError');

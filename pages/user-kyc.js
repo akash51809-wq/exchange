@@ -25,11 +25,14 @@ module.exports = function createUserKycPage({ db }) {
   }
 
   async function sendUserKycPage(user, response) {
-    // 1. Fetch user's existing KYC record
+    // 1. Fetch user's existing KYC record (never retrieve or expose raw encrypted Aadhaar/PAN/docs to user browser)
     const kycRes = await db.query(
-      `SELECT id, user_id, gst_number, aadhar_number,
-              aadhar_front_data, aadhar_back_data,
-              pan_number, pan_card_data,
+      `SELECT id, user_id, gst_number,
+              COALESCE(aadhar_masked, 'XXXX-XXXX-XXXX') AS aadhar_masked,
+              COALESCE(pan_masked, 'XXXXXXXXXX') AS pan_masked,
+              (aadhar_front_data IS NOT NULL AND aadhar_front_data <> '') AS has_aadhar_front,
+              (aadhar_back_data IS NOT NULL AND aadhar_back_data <> '') AS has_aadhar_back,
+              (pan_card_data IS NOT NULL AND pan_card_data <> '') AS has_pan_card,
               status, rejection_reason, reviewed_at, submitted_at, updated_at
        FROM user_kyc
        WHERE user_id = $1`,
@@ -186,8 +189,8 @@ module.exports = function createUserKycPage({ db }) {
 
           ${isApproved ? `
             <div class="mt-3 pt-3 border-top d-flex flex-wrap" style="gap:20px;">
-              <div><small class="text-muted d-block">Aadhaar Number</small><strong class="font-monospace text-dark">${escapeHtml(kyc.aadhar_number)}</strong></div>
-              <div><small class="text-muted d-block">PAN Number</small><strong class="font-monospace text-dark text-uppercase">${escapeHtml(kyc.pan_number)}</strong></div>
+              <div><small class="text-muted d-block">Aadhaar Number</small><strong class="font-monospace text-dark">${escapeHtml(kyc.aadhar_masked || 'XXXX-XXXX-XXXX')}</strong></div>
+              <div><small class="text-muted d-block">PAN Number</small><strong class="font-monospace text-dark text-uppercase">${escapeHtml(kyc.pan_masked || 'XXXXXXXXXX')}</strong></div>
               ${kyc.gst_number ? `<div><small class="text-muted d-block">GST Number</small><strong class="font-monospace text-dark text-uppercase">${escapeHtml(kyc.gst_number)}</strong></div>` : ''}
               <div><small class="text-muted d-block">Approved On</small><strong class="text-dark">${escapeHtml(formatDateTime(kyc.reviewed_at || kyc.updated_at))}</strong></div>
             </div>
@@ -195,47 +198,41 @@ module.exports = function createUserKycPage({ db }) {
         </div>
 
         ${(isPending || isApproved) ? `
-          <!-- Submitted Documents View -->
+          <!-- Submitted Documents View (Encrypted Vault — Admin Decrypt Only) -->
           <div class="card mb-4 shadow-sm border-0">
             <div class="card-header bg-white py-3 border-bottom d-flex justify-content-between align-items-center">
-              <h6 class="font-weight-bold text-dark mb-0"><i class="fa fa-folder-open-o text-primary mr-2"></i> Submitted KYC Documents</h6>
+              <h6 class="font-weight-bold text-dark mb-0"><i class="fa fa-lock text-success mr-2"></i> Submitted KYC Documents (AES-256-GCM Encrypted)</h6>
               <span class="badge badge-light border text-muted">${isApproved ? 'Verified by Admin' : 'Under Review'}</span>
             </div>
             <div class="card-body p-4">
               <div class="row">
                 <div class="col-md-4 mb-3">
-                  <div class="submitted-doc-card">
+                  <div class="submitted-doc-card py-4">
                     <span class="font-weight-bold text-dark small d-block mb-2"><i class="fa fa-id-card-o text-primary mr-1"></i> Aadhaar Front</span>
-                    ${kyc.aadhar_front_data ? `
-                      <img src="${escapeHtml(kyc.aadhar_front_data)}" alt="Aadhaar Front" class="kyc-doc-trigger" data-doc-title="Aadhaar Card Front">
-                      <button type="button" class="btn btn-outline-primary btn-sm btn-block mt-2 kyc-doc-trigger" data-doc-title="Aadhaar Card Front">
-                        <i class="fa fa-search-plus mr-1"></i> View Full Image
-                      </button>
-                    ` : '<div class="py-4 text-muted small">No image uploaded</div>'}
+                    ${kyc.has_aadhar_front ? `
+                      <div class="text-success font-weight-bold small"><i class="fa fa-shield mr-1"></i> Encrypted &amp; Stored</div>
+                      <small class="text-muted d-block mt-1">Only authorized Admin can decrypt &amp; view</small>
+                    ` : '<div class="py-2 text-muted small">No document uploaded</div>'}
                   </div>
                 </div>
 
                 <div class="col-md-4 mb-3">
-                  <div class="submitted-doc-card">
+                  <div class="submitted-doc-card py-4">
                     <span class="font-weight-bold text-dark small d-block mb-2"><i class="fa fa-id-card-o text-primary mr-1"></i> Aadhaar Back</span>
-                    ${kyc.aadhar_back_data ? `
-                      <img src="${escapeHtml(kyc.aadhar_back_data)}" alt="Aadhaar Back" class="kyc-doc-trigger" data-doc-title="Aadhaar Card Back">
-                      <button type="button" class="btn btn-outline-primary btn-sm btn-block mt-2 kyc-doc-trigger" data-doc-title="Aadhaar Card Back">
-                        <i class="fa fa-search-plus mr-1"></i> View Full Image
-                      </button>
-                    ` : '<div class="py-4 text-muted small">No image uploaded</div>'}
+                    ${kyc.has_aadhar_back ? `
+                      <div class="text-success font-weight-bold small"><i class="fa fa-shield mr-1"></i> Encrypted &amp; Stored</div>
+                      <small class="text-muted d-block mt-1">Only authorized Admin can decrypt &amp; view</small>
+                    ` : '<div class="py-2 text-muted small">No document uploaded</div>'}
                   </div>
                 </div>
 
                 <div class="col-md-4 mb-3">
-                  <div class="submitted-doc-card">
+                  <div class="submitted-doc-card py-4">
                     <span class="font-weight-bold text-dark small d-block mb-2"><i class="fa fa-credit-card text-success mr-1"></i> PAN Card Photo</span>
-                    ${kyc.pan_card_data ? `
-                      <img src="${escapeHtml(kyc.pan_card_data)}" alt="PAN Card" class="kyc-doc-trigger" data-doc-title="PAN Card Photo">
-                      <button type="button" class="btn btn-outline-success btn-sm btn-block mt-2 kyc-doc-trigger" data-doc-title="PAN Card Photo">
-                        <i class="fa fa-search-plus mr-1"></i> View Full Image
-                      </button>
-                    ` : '<div class="py-4 text-muted small">No image uploaded</div>'}
+                    ${kyc.has_pan_card ? `
+                      <div class="text-success font-weight-bold small"><i class="fa fa-shield mr-1"></i> Encrypted &amp; Stored</div>
+                      <small class="text-muted d-block mt-1">Only authorized Admin can decrypt &amp; view</small>
+                    ` : '<div class="py-2 text-muted small">No document uploaded</div>'}
                   </div>
                 </div>
               </div>
@@ -243,12 +240,12 @@ module.exports = function createUserKycPage({ db }) {
               <div class="bg-light p-3 rounded border mt-2">
                 <div class="row small">
                   <div class="col-md-4">
-                    <span class="text-muted d-block">Aadhaar Card Number:</span>
-                    <strong class="font-monospace text-dark" style="font-size:14px;">${escapeHtml(kyc.aadhar_number || '-')}</strong>
+                    <span class="text-muted d-block">Aadhaar Card Number (Masked):</span>
+                    <strong class="font-monospace text-dark" style="font-size:14px;">${escapeHtml(kyc.aadhar_masked || 'XXXX-XXXX-XXXX')}</strong>
                   </div>
                   <div class="col-md-4">
-                    <span class="text-muted d-block">PAN Card Number:</span>
-                    <strong class="font-monospace text-dark text-uppercase" style="font-size:14px;">${escapeHtml(kyc.pan_number || '-')}</strong>
+                    <span class="text-muted d-block">PAN Card Number (Masked):</span>
+                    <strong class="font-monospace text-dark text-uppercase" style="font-size:14px;">${escapeHtml(kyc.pan_masked || 'XXXXXXXXXX')}</strong>
                   </div>
                   <div class="col-md-4">
                     <span class="text-muted d-block">GST Number:</span>
@@ -284,7 +281,7 @@ module.exports = function createUserKycPage({ db }) {
                     <label for="aadharNumber" class="font-weight-bold text-dark small">
                       Aadhaar Number <span class="text-danger">*</span>
                     </label>
-                    <input type="text" class="form-control font-monospace" id="aadharNumber" maxlength="14" placeholder="12-digit Aadhaar Number" value="${escapeHtml(kyc?.aadhar_number || '')}" required>
+                    <input type="text" class="form-control font-monospace" id="aadharNumber" maxlength="14" placeholder="${kyc?.aadhar_masked ? `Re-enter 12-digit Aadhaar (prev: ${escapeHtml(kyc.aadhar_masked)})` : '12-digit Aadhaar Number'}" value="" required>
                     <small class="form-text text-muted">12-digit Government UIDAI Aadhaar Number</small>
                   </div>
 
@@ -293,7 +290,7 @@ module.exports = function createUserKycPage({ db }) {
                     <label for="panNumber" class="font-weight-bold text-dark small">
                       PAN Card Number <span class="text-danger">*</span>
                     </label>
-                    <input type="text" class="form-control font-monospace text-uppercase" id="panNumber" maxlength="10" placeholder="10-digit PAN (e.g. ABCDE1234F)" value="${escapeHtml(kyc?.pan_number || '')}" required>
+                    <input type="text" class="form-control font-monospace text-uppercase" id="panNumber" maxlength="10" placeholder="${kyc?.pan_masked ? `Re-enter PAN (prev: ${escapeHtml(kyc.pan_masked)})` : '10-digit PAN (e.g. ABCDE1234F)'}" value="" required>
                     <small class="form-text text-muted">10-character Income Tax PAN Number</small>
                   </div>
 
@@ -319,10 +316,10 @@ module.exports = function createUserKycPage({ db }) {
                     <div class="doc-upload-box" id="boxAadharFront" onclick="document.getElementById('fileAadharFront').click()">
                       <input type="file" id="fileAadharFront" accept="image/*,.pdf" style="display:none;">
                       <div id="previewWrapAadharFront">
-                        ${kyc?.aadhar_front_data ? `
-                          <img src="${escapeHtml(kyc.aadhar_front_data)}" class="doc-preview-img mb-2" id="imgAadharFront">
-                          <div class="small text-success font-weight-bold"><i class="fa fa-check-circle"></i> Document Attached</div>
-                          <small class="text-muted d-block">Click to change photo</small>
+                        ${kyc?.has_aadhar_front ? `
+                          <i class="fa fa-lock text-success" style="font-size:28px;"></i>
+                          <div class="small text-success font-weight-bold mt-1"><i class="fa fa-check-circle"></i> Encrypted Document on File</div>
+                          <small class="text-muted d-block">Click to upload replacement photo</small>
                         ` : `
                           <i class="fa fa-cloud-upload text-muted" style="font-size:32px;"></i>
                           <div class="font-weight-bold text-dark mt-2 small">Upload Aadhaar Front</div>
@@ -340,10 +337,10 @@ module.exports = function createUserKycPage({ db }) {
                     <div class="doc-upload-box" id="boxAadharBack" onclick="document.getElementById('fileAadharBack').click()">
                       <input type="file" id="fileAadharBack" accept="image/*,.pdf" style="display:none;">
                       <div id="previewWrapAadharBack">
-                        ${kyc?.aadhar_back_data ? `
-                          <img src="${escapeHtml(kyc.aadhar_back_data)}" class="doc-preview-img mb-2" id="imgAadharBack">
-                          <div class="small text-success font-weight-bold"><i class="fa fa-check-circle"></i> Document Attached</div>
-                          <small class="text-muted d-block">Click to change photo</small>
+                        ${kyc?.has_aadhar_back ? `
+                          <i class="fa fa-lock text-success" style="font-size:28px;"></i>
+                          <div class="small text-success font-weight-bold mt-1"><i class="fa fa-check-circle"></i> Encrypted Document on File</div>
+                          <small class="text-muted d-block">Click to upload replacement photo</small>
                         ` : `
                           <i class="fa fa-cloud-upload text-muted" style="font-size:32px;"></i>
                           <div class="font-weight-bold text-dark mt-2 small">Upload Aadhaar Back</div>
@@ -361,10 +358,10 @@ module.exports = function createUserKycPage({ db }) {
                     <div class="doc-upload-box" id="boxPanCard" onclick="document.getElementById('filePanCard').click()">
                       <input type="file" id="filePanCard" accept="image/*,.pdf" style="display:none;">
                       <div id="previewWrapPanCard">
-                        ${kyc?.pan_card_data ? `
-                          <img src="${escapeHtml(kyc.pan_card_data)}" class="doc-preview-img mb-2" id="imgPanCard">
-                          <div class="small text-success font-weight-bold"><i class="fa fa-check-circle"></i> Document Attached</div>
-                          <small class="text-muted d-block">Click to change photo</small>
+                        ${kyc?.has_pan_card ? `
+                          <i class="fa fa-lock text-success" style="font-size:28px;"></i>
+                          <div class="small text-success font-weight-bold mt-1"><i class="fa fa-check-circle"></i> Encrypted Document on File</div>
+                          <small class="text-muted d-block">Click to upload replacement photo</small>
                         ` : `
                           <i class="fa fa-cloud-upload text-muted" style="font-size:32px;"></i>
                           <div class="font-weight-bold text-dark mt-2 small">Upload PAN Card</div>
@@ -423,9 +420,12 @@ module.exports = function createUserKycPage({ db }) {
   <script src="/auth-client.js"></script>
   <script>
   (function() {
-    let aadharFrontData = ${JSON.stringify(kyc?.aadhar_front_data || '')};
-    let aadharBackData = ${JSON.stringify(kyc?.aadhar_back_data || '')};
-    let panCardData = ${JSON.stringify(kyc?.pan_card_data || '')};
+    let aadharFrontData = '';
+    let aadharBackData = '';
+    let panCardData = '';
+    const hasExistingFront = ${JSON.stringify(Boolean(kyc?.has_aadhar_front))};
+    const hasExistingBack = ${JSON.stringify(Boolean(kyc?.has_aadhar_back))};
+    const hasExistingPan = ${JSON.stringify(Boolean(kyc?.has_pan_card))};
 
     function setupFileInput(fileInputId, previewWrapId, onDataReady) {
       const input = document.getElementById(fileInputId);
@@ -563,19 +563,19 @@ module.exports = function createUserKycPage({ db }) {
           return;
         }
 
-        if (!aadharFrontData) {
+        if (!aadharFrontData && !hasExistingFront) {
           errorBox.textContent = 'Please upload your Aadhaar Card Front photo.';
           errorBox.style.display = 'block';
           return;
         }
 
-        if (!aadharBackData) {
+        if (!aadharBackData && !hasExistingBack) {
           errorBox.textContent = 'Please upload your Aadhaar Card Back photo.';
           errorBox.style.display = 'block';
           return;
         }
 
-        if (!panCardData) {
+        if (!panCardData && !hasExistingPan) {
           errorBox.textContent = 'Please upload your PAN Card photo.';
           errorBox.style.display = 'block';
           return;

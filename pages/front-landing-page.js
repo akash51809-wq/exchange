@@ -1729,10 +1729,9 @@ module.exports = function createFrontLandingPage({ db, sendJson }) {
           </div>
           <div class="api-preview-card">
             <div style="margin-bottom:12px; color:#94A3B8; font-size:12px; font-weight:700;">
-              <span class="api-endpoint-badge">POST</span> /webservices/api/recharge
+              <span class="api-endpoint-badge">POST</span> /webservices/api/recharge &nbsp;|&nbsp; Header: <code style="color:#FDE047;">Authorization: Bearer YOUR_BUYER_SECRET_TOKEN</code>
             </div>
             <pre style="color:#A7F3D0; font-family:monospace; line-height:1.5;">{
-  "api_token": "YOUR_BUYER_SECRET_TOKEN",
   "number": "9876543210",
   "amount": "299",
   "operator": "AIRTEL",

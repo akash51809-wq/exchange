@@ -193,6 +193,8 @@ const {
 const { fetchOperatorLookup, fetchEzytmRoffer } = require('./lib/plan-api-service');
 const { escapeHtml } = require('./lib/page-utils');
 const { getClientIp } = require('./lib/client-ip');
+const { isEncryptedKycValue, encryptKycValue, decryptKycValue, maskAadhaar, maskPan } = require('./lib/kyc-crypto');
+const { API_TOKEN_REGEX, generateRawApiToken, hashApiToken, getApiTokenPrefix } = require('./lib/api-token-crypto');
 const baileysWhatsappService = require('./lib/baileys-whatsapp-service');
 const {
   getWebsiteMediaAsset,
@@ -326,7 +328,11 @@ const {
 } = createAdminServiceSettingsPage({ db, encryptServiceConfig, decryptServiceConfig, sendJson, httpError });
 const { serveAdminUi } = createAdminStaticUi({ fs, fsp, path, adminUiRoot: ADMIN_UI_ROOT, adminAssetsRoot: ADMIN_ASSETS_ROOT, sendJson, db });
 const { sendUserKycPage } = createUserKycPage({ db });
-const { sendAdminKycListPage } = createAdminKycListPage({ db, decryptMobile });
+const { sendAdminKycListPage } = createAdminKycListPage({
+  db,
+  decryptMobile,
+  decryptKycValue: (val) => decryptKycValue(val, APP_SECRET),
+});
 const { sendUserFundRedeemPage } = createUserFundRedeemPage({ db, formatMinorUnits, getGeneralSettings, decryptServiceConfig });
 const { sendUserFundStatementPage } = createUserFundStatementPage({ db, formatMinorUnits });
 const { sendAdminBankApprovalPage } = createAdminBankApprovalPage({ db, decryptMobile });
@@ -597,10 +603,13 @@ const DATABASE_SCHEMA = `
   ALTER TABLE users ALTER COLUMN name SET NOT NULL;
   ALTER TABLE users ADD COLUMN IF NOT EXISTS business_name TEXT;
   ALTER TABLE users ADD COLUMN IF NOT EXISTS api_token TEXT;
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS api_token_hash TEXT;
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS api_token_prefix TEXT;
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS api_token_revoked_at TIMESTAMPTZ;
   ALTER TABLE users ADD COLUMN IF NOT EXISTS callback_url TEXT;
   ALTER TABLE users ADD COLUMN IF NOT EXISTS gst_type TEXT;
-  UPDATE users SET api_token = 'tok_' || replace(gen_random_uuid()::text, '-', '') WHERE api_token IS NULL;
-  CREATE UNIQUE INDEX IF NOT EXISTS users_api_token_unique ON users (api_token) WHERE api_token IS NOT NULL;
+  DROP INDEX IF EXISTS users_api_token_unique;
+  CREATE UNIQUE INDEX IF NOT EXISTS users_api_token_hash_unique ON users (api_token_hash) WHERE api_token_hash IS NOT NULL;
   CREATE UNIQUE INDEX IF NOT EXISTS users_username_lower_unique ON users (lower(username));
   CREATE UNIQUE INDEX IF NOT EXISTS users_phone_lookup_unique ON users (phone_lookup_hash) WHERE phone_lookup_hash IS NOT NULL;
   CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_unique ON users (lower(email)) WHERE email IS NOT NULL;
@@ -1362,6 +1371,8 @@ const DATABASE_SCHEMA = `
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT user_kyc_user_unique UNIQUE (user_id)
   );
+  ALTER TABLE user_kyc ADD COLUMN IF NOT EXISTS aadhar_masked TEXT;
+  ALTER TABLE user_kyc ADD COLUMN IF NOT EXISTS pan_masked TEXT;
   CREATE INDEX IF NOT EXISTS idx_user_kyc_status ON user_kyc(status, submitted_at DESC);
   CREATE INDEX IF NOT EXISTS idx_user_kyc_user_id ON user_kyc(user_id);
 
@@ -1432,6 +1443,74 @@ async function enforceSupabaseSecurityHardening(client) {
   `);
 }
 
+async function migrateSecurityHardeningData(client) {
+  // 1) Migrate any legacy plaintext users.api_token -> SHA-256 hash & wipe plaintext column
+  const legacyTokenRes = await client.query(
+    `SELECT id, api_token
+     FROM users
+     WHERE api_token IS NOT NULL AND btrim(api_token) <> ''`,
+  );
+  for (const row of legacyTokenRes.rows) {
+    const raw = String(row.api_token || '').trim();
+    const tokenHash = hashApiToken(raw);
+    const tokenPrefix = getApiTokenPrefix(raw);
+    await client.query(
+      `UPDATE users
+       SET api_token_hash = COALESCE(NULLIF(api_token_hash, ''), $2),
+           api_token_prefix = COALESCE(NULLIF(api_token_prefix, ''), $3),
+           api_token = NULL
+       WHERE id = $1`,
+      [row.id, tokenHash, tokenPrefix],
+    );
+  }
+
+  // 2) Encrypt any legacy plaintext user_kyc rows using AES-256-GCM
+  const kycRowsRes = await client.query(
+    `SELECT id, aadhar_number, pan_number, aadhar_front_data, aadhar_back_data, pan_card_data, aadhar_masked, pan_masked
+     FROM user_kyc`,
+  );
+  for (const k of kycRowsRes.rows) {
+    const needsEnc = !isEncryptedKycValue(k.aadhar_number)
+      || !isEncryptedKycValue(k.pan_number)
+      || (k.aadhar_front_data && !isEncryptedKycValue(k.aadhar_front_data))
+      || (k.aadhar_back_data && !isEncryptedKycValue(k.aadhar_back_data))
+      || (k.pan_card_data && !isEncryptedKycValue(k.pan_card_data))
+      || !k.aadhar_masked
+      || !k.pan_masked;
+    if (!needsEnc) continue;
+
+    const plainAadhaar = isEncryptedKycValue(k.aadhar_number)
+      ? decryptKycValue(k.aadhar_number, APP_SECRET)
+      : String(k.aadhar_number || '');
+    const plainPan = isEncryptedKycValue(k.pan_number)
+      ? decryptKycValue(k.pan_number, APP_SECRET)
+      : String(k.pan_number || '');
+
+    await client.query(
+      `UPDATE user_kyc
+       SET aadhar_number = $2,
+           pan_number = $3,
+           aadhar_front_data = $4,
+           aadhar_back_data = $5,
+           pan_card_data = $6,
+           aadhar_masked = $7,
+           pan_masked = $8,
+           updated_at = now()
+       WHERE id = $1`,
+      [
+        k.id,
+        encryptKycValue(plainAadhaar, APP_SECRET),
+        encryptKycValue(plainPan, APP_SECRET),
+        k.aadhar_front_data ? encryptKycValue(k.aadhar_front_data, APP_SECRET) : '',
+        k.aadhar_back_data ? encryptKycValue(k.aadhar_back_data, APP_SECRET) : '',
+        k.pan_card_data ? encryptKycValue(k.pan_card_data, APP_SECRET) : '',
+        k.aadhar_masked || maskAadhaar(plainAadhaar),
+        k.pan_masked || maskPan(plainPan),
+      ],
+    );
+  }
+}
+
 async function initializeDatabase() {
   const dbUrl = getDatabaseUrl();
   if (!dbUrl) {
@@ -1445,6 +1524,7 @@ async function initializeDatabase() {
     await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock(94827163)');
     await client.query(DATABASE_SCHEMA);
+    await migrateSecurityHardeningData(client);
     await seedNotificationTemplates(client);
     await seedDeveloperApiTemplates(client);
     await enforceSupabaseSecurityHardening(client);
@@ -1470,6 +1550,9 @@ async function bootstrapAdmin() {
   if (!bootstrapPassword) return;
   const existing = await db.query("SELECT id FROM users WHERE lower(username) = 'admin'");
   if (existing.rowCount) return;
+  if (['admin123', 'password', '12345678', 'admin@123'].includes(String(bootstrapPassword).toLowerCase()) || bootstrapPassword.length < 10) {
+    throw new Error('ADMIN_BOOTSTRAP_PASSWORD must be a strong password (min 10 chars, non-default) when bootstrapping initial admin.');
+  }
   const hash = await argon2.hash(bootstrapPassword, {
     type: argon2.argon2id,
     memoryCost: 19_456,
@@ -2191,10 +2274,13 @@ async function registerUser(request, response) {
       parallelism: 1,
     });
 
+    const initialApiToken = generateRawApiToken();
+    const initialTokenHash = hashApiToken(initialApiToken);
+    const initialTokenPrefix = getApiTokenPrefix(initialApiToken);
     const created = await client.query(
-      `INSERT INTO users (username, name, business_name, email, phone_ciphertext, phone_lookup_hash, address, pincode, state, city, gst_type, password_hash, role, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'user', 'active') RETURNING id`,
-      [userId, businessName, businessName, email, encryptMobile(mobile), phoneHash, address, pincode, state, city, gstType, passwordHash],
+      `INSERT INTO users (username, name, business_name, email, phone_ciphertext, phone_lookup_hash, address, pincode, state, city, gst_type, password_hash, api_token_hash, api_token_prefix, role, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'user', 'active') RETURNING id`,
+      [userId, businessName, businessName, email, encryptMobile(mobile), phoneHash, address, pincode, state, city, gstType, passwordHash, initialTokenHash, initialTokenPrefix],
     );
 
     await client.query("INSERT INTO wallets (user_id, currency) VALUES ($1, 'INR')", [created.rows[0].id]);
@@ -3773,7 +3859,8 @@ async function getManagedUserMargins(request, response, userId) {
 async function getManagedUserConfigure(request, response, userId) {
   const admin = await requireAdminAndUser(request, userId);
   const userRes = await db.query(
-    `SELECT id, username, name, email, callback_url, api_token
+    `SELECT id, username, name, email, callback_url, api_token_prefix,
+            (api_token_hash IS NOT NULL AND api_token_revoked_at IS NULL) AS has_api_token
      FROM users WHERE id = $1 AND role = 'user' AND deleted_at IS NULL`,
     [userId],
   );
@@ -3823,7 +3910,8 @@ async function getManagedUserConfigure(request, response, userId) {
       name: user.name,
       email: user.email || '',
       callbackUrl: user.callback_url || '',
-      apiToken: user.api_token || '',
+      apiTokenPrefix: user.api_token_prefix || '',
+      hasApiToken: Boolean(user.has_api_token),
     },
     ips: ipRes.rows.map((r) => r.ip_address),
     sellerApis,
@@ -3840,17 +3928,30 @@ async function updateManagedUserConfigure(request, response, userId) {
     await assertSafePublicUrl(callbackUrl);
   }
 
-  let apiToken = String(input.apiToken || '').trim();
-  if (apiToken) {
-    if (apiToken.length < 8 || apiToken.length > 128) throw httpError('API Token must be between 8 and 128 characters.', 400);
-    if (!/^[a-zA-Z0-9_\-]+$/.test(apiToken)) throw httpError('API Token contains invalid characters.', 400);
+  const revokeToken = input.revokeToken === true || input.revokeToken === 'true';
+  const rawTokenInput = String(input.apiToken || '').trim();
+  let nextTokenHash;
+  let nextTokenPrefix;
+  let tokenAction = 'unchanged';
+  let plainTokenToReturn = '';
+
+  if (revokeToken) {
+    nextTokenHash = null;
+    nextTokenPrefix = null;
+    tokenAction = 'revoked';
+  } else if (rawTokenInput) {
+    if (!API_TOKEN_REGEX.test(rawTokenInput)) {
+      throw httpError('API Token must be 8-128 alphanumeric, underscore, or hyphen characters.', 400);
+    }
+    nextTokenHash = hashApiToken(rawTokenInput);
     const existingToken = await db.query(
-      'SELECT id FROM users WHERE api_token = $1 AND id != $2 AND deleted_at IS NULL',
-      [apiToken, userId],
+      'SELECT id FROM users WHERE api_token_hash = $1 AND id != $2 AND deleted_at IS NULL',
+      [nextTokenHash, userId],
     );
     if (existingToken.rowCount) throw httpError('This API Token is already in use by another user.', 400);
-  } else {
-    apiToken = 'tok_' + crypto.randomUUID().replace(/-/g, '');
+    nextTokenPrefix = getApiTokenPrefix(rawTokenInput);
+    tokenAction = 'updated';
+    plainTokenToReturn = rawTokenInput;
   }
 
   let rawIps = [];
@@ -3868,11 +3969,34 @@ async function updateManagedUserConfigure(request, response, userId) {
   try {
     await client.query('BEGIN');
 
-    const updated = await client.query(
-      `UPDATE users SET callback_url = $1, api_token = $2, updated_at = now()
-       WHERE id = $3 AND role = 'user' AND deleted_at IS NULL RETURNING id`,
-      [callbackUrl || null, apiToken, userId],
-    );
+    let updated;
+    if (revokeToken) {
+      updated = await client.query(
+        `UPDATE users
+         SET callback_url = $1, api_token = NULL, api_token_hash = NULL, api_token_prefix = NULL,
+             api_token_revoked_at = now(), updated_at = now()
+         WHERE id = $2 AND role = 'user' AND deleted_at IS NULL
+         RETURNING id, api_token_prefix`,
+        [callbackUrl || null, userId],
+      );
+    } else if (tokenAction === 'updated') {
+      updated = await client.query(
+        `UPDATE users
+         SET callback_url = $1, api_token = NULL, api_token_hash = $2, api_token_prefix = $3,
+             api_token_revoked_at = NULL, updated_at = now()
+         WHERE id = $4 AND role = 'user' AND deleted_at IS NULL
+         RETURNING id, api_token_prefix`,
+        [callbackUrl || null, nextTokenHash, nextTokenPrefix, userId],
+      );
+    } else {
+      updated = await client.query(
+        `UPDATE users
+         SET callback_url = $1, updated_at = now()
+         WHERE id = $2 AND role = 'user' AND deleted_at IS NULL
+         RETURNING id, api_token_prefix`,
+        [callbackUrl || null, userId],
+      );
+    }
     if (!updated.rowCount) throw httpError('User not found.', 404);
 
     await client.query('DELETE FROM user_whitelisted_ips WHERE user_id = $1', [userId]);
@@ -3887,24 +4011,24 @@ async function updateManagedUserConfigure(request, response, userId) {
 
     await client.query(
       'INSERT INTO admin_audit_logs (admin_user_id, action, target_type, target_id, details) VALUES ($1,$2,$3,$4,$5)',
-      [admin.id, 'user_configure_updated', 'user', userId, { callbackUrl, apiToken, ipsCount: cleanIps.length }],
+      [admin.id, 'user_configure_updated', 'user', userId, { callbackUrl, apiTokenAction: tokenAction, apiTokenPrefix: nextTokenPrefix || null, ipsCount: cleanIps.length }],
     );
 
     await client.query('COMMIT');
+    sendJson(response, 200, {
+      ok: true,
+      message: revokeToken ? 'API token revoked and configuration saved.' : 'User API & Webhook configuration saved successfully.',
+      callbackUrl,
+      apiToken: plainTokenToReturn || undefined,
+      apiTokenPrefix: updated.rows[0]?.api_token_prefix || '',
+      ips: cleanIps,
+    });
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     throw err;
   } finally {
     client.release();
   }
-
-  sendJson(response, 200, {
-    ok: true,
-    message: 'User API & Webhook configuration saved successfully.',
-    callbackUrl,
-    apiToken,
-    ips: cleanIps,
-  });
 }
 
 async function addManagedUserSellerApi(request, response, userId) {
@@ -9692,6 +9816,51 @@ async function handleRequest(request, response) {
         return;
       }
 
+      if (url.pathname === '/api/user/api-token/regenerate' && request.method === 'POST') {
+        checkSameOrigin(request);
+        const session = await getSession(request);
+        if (!session) throw httpError('login required', 401);
+        if (session.role !== 'user') throw httpError('User access required.', 403);
+        const rawToken = generateRawApiToken();
+        const tokenHash = hashApiToken(rawToken);
+        const tokenPrefix = getApiTokenPrefix(rawToken);
+        await db.query(
+          `UPDATE users
+           SET api_token = NULL, api_token_hash = $2, api_token_prefix = $3,
+               api_token_revoked_at = NULL, updated_at = now()
+           WHERE id = $1 AND deleted_at IS NULL`,
+          [session.id, tokenHash, tokenPrefix],
+        );
+        sendJson(response, 200, {
+          ok: true,
+          apiToken: rawToken,
+          prefix: tokenPrefix,
+          message: 'New API token generated. Copy it now — only its SHA-256 hash is stored in database.',
+        });
+        statusCode = 200;
+        return;
+      }
+
+      if (url.pathname === '/api/user/api-token/revoke' && request.method === 'POST') {
+        checkSameOrigin(request);
+        const session = await getSession(request);
+        if (!session) throw httpError('login required', 401);
+        if (session.role !== 'user') throw httpError('User access required.', 403);
+        await db.query(
+          `UPDATE users
+           SET api_token = NULL, api_token_hash = NULL, api_token_prefix = NULL,
+               api_token_revoked_at = now(), updated_at = now()
+           WHERE id = $1 AND deleted_at IS NULL`,
+          [session.id],
+        );
+        sendJson(response, 200, {
+          ok: true,
+          message: 'API token revoked successfully. All API requests using the old token are blocked.',
+        });
+        statusCode = 200;
+        return;
+      }
+
       if (url.pathname === '/api/user/invoices/upload') {
         checkSameOrigin(request);
         const session = await getSession(request);
@@ -10012,12 +10181,22 @@ async function handleRequest(request, response) {
           throw httpError('PAN card photo is required.', 400);
         }
 
+        const aadharMasked = maskAadhaar(aadharNumber);
+        const panMasked = maskPan(panNumber);
+        const encAadharNumber = encryptKycValue(aadharNumber, APP_SECRET);
+        const encPanNumber = encryptKycValue(panNumber, APP_SECRET);
+        const encAadharFront = encryptKycValue(aadharFront, APP_SECRET);
+        const encAadharBack = encryptKycValue(aadharBack, APP_SECRET);
+        const encPanCard = encryptKycValue(panCard, APP_SECRET);
+
         await db.query(
           `INSERT INTO user_kyc (
              user_id,
              gst_number,
              aadhar_number,
              pan_number,
+             aadhar_masked,
+             pan_masked,
              aadhar_front_data,
              aadhar_back_data,
              pan_card_data,
@@ -10025,11 +10204,13 @@ async function handleRequest(request, response) {
              rejection_reason,
              submitted_at,
              updated_at
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', NULL, now(), now())
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', NULL, now(), now())
            ON CONFLICT (user_id) DO UPDATE SET
              gst_number = EXCLUDED.gst_number,
              aadhar_number = EXCLUDED.aadhar_number,
              pan_number = EXCLUDED.pan_number,
+             aadhar_masked = EXCLUDED.aadhar_masked,
+             pan_masked = EXCLUDED.pan_masked,
              aadhar_front_data = EXCLUDED.aadhar_front_data,
              aadhar_back_data = EXCLUDED.aadhar_back_data,
              pan_card_data = EXCLUDED.pan_card_data,
@@ -10037,7 +10218,7 @@ async function handleRequest(request, response) {
              rejection_reason = NULL,
              submitted_at = now(),
              updated_at = now()`,
-          [session.id, gstNumber || null, aadharNumber, panNumber, aadharFront, aadharBack, panCard]
+          [session.id, gstNumber || null, encAadharNumber, encPanNumber, aadharMasked, panMasked, encAadharFront, encAadharBack, encPanCard]
         );
 
         await db.query(

@@ -13,12 +13,14 @@ module.exports = function createUserSettingPage({ db, readJson, checkSameOrigin,
       .replace('horizontal-mainwrapper container clearfix', 'horizontal-mainwrapper container-fluid px-2 clearfix');
 
     const userRes = await db.query(
-      'SELECT id, username, name, business_name, email, gst_type, created_at FROM users WHERE id = $1 AND deleted_at IS NULL',
+      'SELECT id, username, name, business_name, email, gst_type, api_token_prefix, api_token_hash, api_token_revoked_at, created_at FROM users WHERE id = $1 AND deleted_at IS NULL',
       [user.id],
     );
     const u = userRes.rows[0] || {};
     const currentGstType = u.gst_type === 'P2A' || u.gst_type === 'P2P' ? u.gst_type : '';
     const isLocked = Boolean(currentGstType);
+    const hasActiveApiToken = Boolean(u.api_token_hash && !u.api_token_revoked_at);
+    const tokenPrefix = u.api_token_prefix || '';
 
     const html = `<!DOCTYPE html>
 <html lang="en" dir="ltr">
@@ -142,6 +144,44 @@ module.exports = function createUserSettingPage({ db, readJson, checkSameOrigin,
                 `}
               </div>
             </div>
+
+            <!-- Buyer API Token Management (SHA-256 Hashed, Header-Only Bearer Auth) -->
+            <div class="card shadow-sm border-0 mt-3">
+              <div class="card-header bg-white border-bottom py-3 d-flex justify-content-between align-items-center">
+                <h5 class="card-title mb-0 font-weight-bold text-dark" style="font-size:15px;">
+                  <i class="fa fa-key text-primary mr-1"></i> API Token Management (Bearer Auth Only)
+                </h5>
+                <span id="tokenStatusBadge" class="badge ${hasActiveApiToken ? 'badge-success' : 'badge-danger'} px-3 py-1" style="font-size:12px;">
+                  ${hasActiveApiToken ? `Active (${escapeHtml(tokenPrefix || 'Hashed')})` : (u.api_token_revoked_at ? 'Revoked' : 'Not Generated')}
+                </span>
+              </div>
+              <div class="card-body">
+                <div class="alert alert-info py-2 small mb-3">
+                  <i class="fa fa-shield mr-1"></i> Security Policy: API tokens are stored ONLY as <strong>SHA-256 hashes</strong> in the database and are accepted ONLY via HTTP header <code>Authorization: Bearer &lt;token&gt;</code> (never in URL parameters).
+                </div>
+                <div id="tokenAlertBox" class="alert" style="display:none;"></div>
+                <div id="newTokenRevealBox" class="alert alert-success border mb-3" style="display:none;">
+                  <div class="font-weight-bold mb-1"><i class="fa fa-check-circle mr-1"></i> New API Token Generated (Copy now — it will not be shown again):</div>
+                  <div class="input-group input-group-sm">
+                    <input type="text" id="revealedApiToken" class="form-control font-monospace font-weight-bold bg-white" readonly>
+                    <div class="input-group-append">
+                      <button type="button" class="btn btn-dark" id="btnCopyNewApiToken"><i class="fa fa-copy mr-1"></i> Copy</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="d-flex flex-wrap" style="gap:8px;">
+                  <button type="button" class="btn btn-primary btn-sm font-weight-bold" id="btnRegenerateApiToken">
+                    <i class="fa fa-refresh mr-1"></i> Regenerate API Token
+                  </button>
+                  <button type="button" class="btn btn-outline-danger btn-sm font-weight-bold" id="btnRevokeApiToken" ${hasActiveApiToken ? '' : 'disabled'}>
+                    <i class="fa fa-ban mr-1"></i> Revoke API Token
+                  </button>
+                </div>
+                <div class="mt-3 p-2 bg-light border rounded small font-monospace">
+                  <div><strong>Header Example:</strong> Authorization: Bearer YOUR_API_TOKEN</div>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div class="col-lg-5 col-md-12">
@@ -224,6 +264,92 @@ module.exports = function createUserSettingPage({ db, readJson, checkSameOrigin,
           btn.innerHTML = '<i class="fa fa-save mr-1"></i> Save GST Type';
         }
       });
+    })();
+
+    (function() {
+      const regenBtn = document.getElementById('btnRegenerateApiToken');
+      const revokeBtn = document.getElementById('btnRevokeApiToken');
+      const alertBox = document.getElementById('tokenAlertBox');
+      const revealBox = document.getElementById('newTokenRevealBox');
+      const revealInput = document.getElementById('revealedApiToken');
+      const badge = document.getElementById('tokenStatusBadge');
+      const copyBtn = document.getElementById('btnCopyNewApiToken');
+
+      function showTokenAlert(msg, type) {
+        if (!alertBox) return;
+        alertBox.className = 'alert alert-' + type + ' py-2 small font-weight-bold';
+        alertBox.textContent = msg;
+        alertBox.style.display = 'block';
+      }
+
+      if (copyBtn && revealInput) {
+        copyBtn.addEventListener('click', () => {
+          revealInput.select();
+          navigator.clipboard.writeText(revealInput.value).then(() => {
+            copyBtn.innerHTML = '<i class="fa fa-check"></i> Copied';
+            setTimeout(() => { copyBtn.innerHTML = '<i class="fa fa-copy mr-1"></i> Copy'; }, 2000);
+          }).catch(() => {});
+        });
+      }
+
+      if (regenBtn) {
+        regenBtn.addEventListener('click', async () => {
+          if (!window.confirm('Generate a new API token? Any previous token will immediately stop working.')) return;
+          regenBtn.disabled = true;
+          if (alertBox) alertBox.style.display = 'none';
+          try {
+            const res = await fetch('/api/user/api-token/regenerate', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              credentials: 'same-origin',
+              body: '{}',
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Failed to regenerate API token.');
+            if (revealInput && revealBox) {
+              revealInput.value = data.apiToken || '';
+              revealBox.style.display = 'block';
+            }
+            if (badge) {
+              badge.className = 'badge badge-success px-3 py-1';
+              badge.textContent = 'Active (' + (data.prefix || 'Hashed') + ')';
+            }
+            if (revokeBtn) revokeBtn.disabled = false;
+            showTokenAlert(data.message || 'API Token regenerated.', 'info');
+          } catch (err) {
+            showTokenAlert(err.message, 'danger');
+          } finally {
+            regenBtn.disabled = false;
+          }
+        });
+      }
+
+      if (revokeBtn) {
+        revokeBtn.addEventListener('click', async () => {
+          if (!window.confirm('Revoke your API token now? All Buyer API requests will fail until you generate a new token.')) return;
+          revokeBtn.disabled = true;
+          if (alertBox) alertBox.style.display = 'none';
+          try {
+            const res = await fetch('/api/user/api-token/revoke', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              credentials: 'same-origin',
+              body: '{}',
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Failed to revoke API token.');
+            if (revealBox) revealBox.style.display = 'none';
+            if (badge) {
+              badge.className = 'badge badge-danger px-3 py-1';
+              badge.textContent = 'Revoked';
+            }
+            showTokenAlert(data.message || 'API Token revoked.', 'warning');
+          } catch (err) {
+            showTokenAlert(err.message, 'danger');
+            revokeBtn.disabled = false;
+          }
+        });
+      }
     })();
   </script>
 </body>

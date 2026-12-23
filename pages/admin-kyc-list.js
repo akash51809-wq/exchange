@@ -4,7 +4,7 @@ const { escapeHtml } = require('../lib/page-utils');
 const { addPanelChrome } = require('../lib/panel-chrome');
 const { renderAdminNavigation } = require('../config/admin-panel-menu');
 
-module.exports = function createAdminKycListPage({ db, decryptMobile }) {
+module.exports = function createAdminKycListPage({ db, decryptMobile, decryptKycValue }) {
   function formatDateTime(isoString) {
     if (!isoString) return '-';
     try {
@@ -66,7 +66,21 @@ module.exports = function createAdminKycListPage({ db, decryptMobile }) {
       values
     ).catch(() => ({ rows: [] }));
 
-    const rows = listRes.rows || [];
+    const safeDecrypt = (val) => {
+      if (!val) return '';
+      if (typeof decryptKycValue === 'function') {
+        try { return decryptKycValue(val) || ''; } catch { return ''; }
+      }
+      return String(val || '');
+    };
+    const rows = (listRes.rows || []).map((r) => ({
+      ...r,
+      aadhar_number: safeDecrypt(r.aadhar_number),
+      pan_number: safeDecrypt(r.pan_number),
+      aadhar_front_data: safeDecrypt(r.aadhar_front_data),
+      aadhar_back_data: safeDecrypt(r.aadhar_back_data),
+      pan_card_data: safeDecrypt(r.pan_card_data),
+    }));
 
     const rowsHtml = rows.map((r, idx) => {
       let mobile = '—';
