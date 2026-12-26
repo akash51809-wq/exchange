@@ -1266,7 +1266,7 @@ module.exports = function createFrontLandingPage({ db, sendJson }) {
     }
 
     /* Responsive Queries */
-    @media (max-width: 992px) {
+    @media (max-width: 860px) {
       .hero-container, .calc-box, .about-story-grid, .contact-grid {
         grid-template-columns: 1fr;
         gap: 35px;
@@ -1284,7 +1284,7 @@ module.exports = function createFrontLandingPage({ db, sendJson }) {
         display: none;
       }
       .nav-menu.mobile-open {
-        display: flex;
+        display: flex !important;
         flex-direction: column;
         position: absolute;
         top: 100%;
@@ -1294,6 +1294,7 @@ module.exports = function createFrontLandingPage({ db, sendJson }) {
         padding: 20px;
         box-shadow: 0 15px 30px rgba(0,0,0,0.1);
         border-bottom: 2px solid var(--saffron-main);
+        z-index: 1050;
       }
       .nav-link {
         width: 100%;

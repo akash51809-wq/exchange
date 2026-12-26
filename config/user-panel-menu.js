@@ -184,28 +184,28 @@ function renderUserNavigation(walletMode = 'single', activePath = '') {
   </div>
   <!-- Horizontal-menu end -->
   <style>
-    .sticky .horizontal-main {
-      width: 100% !important;
-      background: #29327f !important;
-      margin: 0 !important;
-      padding: 0 !important;
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1) !important;
-    }
-    .sticky .horizontal-mainwrapper {
-      width: 100% !important;
-      max-width: 100% !important;
-      padding-left: 16px !important;
-      padding-right: 16px !important;
-      margin: 0 auto !important;
-    }
-    .sticky .horizontalMenu {
-      display: block !important;
-      width: 100% !important;
-    }
-    @media (min-width: 992px) {
+    @media (min-width: 861px) {
+      .sticky .horizontal-main {
+        width: 100% !important;
+        background: #29327f !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1) !important;
+      }
+      .sticky .horizontal-mainwrapper {
+        width: 100% !important;
+        max-width: 100% !important;
+        padding-left: 16px !important;
+        padding-right: 16px !important;
+        margin: 0 auto !important;
+      }
+      .sticky .horizontalMenu {
+        display: block !important;
+        width: 100% !important;
+      }
       .sticky .horizontalMenu > .horizontalMenu-list {
         display: flex !important;
-        flex-wrap: nowrap !important;
+        flex-wrap: wrap !important;
         align-items: center !important;
         width: 100% !important;
         margin: 0 !important;
@@ -218,108 +218,111 @@ function renderUserNavigation(walletMode = 'single', activePath = '') {
         flex: 0 0 auto !important;
       }
       .sticky .horizontalMenu > .horizontalMenu-list > li > a {
-        padding: 11px 11px !important;
+        padding: 10px 10px !important;
         white-space: nowrap !important;
         color: #cbd5e1 !important;
         text-decoration: none !important;
         line-height: 1.3 !important;
       }
       .sticky .horizontalMenu > .horizontalMenu-list > li > a:hover,
-      .sticky .horizontalMenu > .horizontalMenu-list > li > a.active {
+      .sticky .horizontalMenu > .horizontalMenu-list > li > a.active,
+      .sticky .horizontalMenu > .horizontalMenu-list > li.open > a {
         color: #ffffff !important;
         background: rgba(255, 255, 255, 0.1) !important;
         border-radius: 4px;
       }
-      .sticky .horizontalMenu > .horizontalMenu-list > li:hover > ul.sub-menu {
+      .sticky .horizontalMenu > .horizontalMenu-list > li:hover > ul.sub-menu,
+      .sticky .horizontalMenu > .horizontalMenu-list > li.open > ul.sub-menu {
         display: block !important;
         opacity: 1 !important;
         visibility: visible !important;
       }
-    }
-    .horizontalMenu-list > li > a {
-      font-weight: 700 !important;
-      font-size: 13px !important;
-      display: inline-flex !important;
-      align-items: center !important;
-      gap: 5px !important;
-    }
-    .horizontalMenu-list > li > a > i.menu-icon,
-    .horizontalMenu-list > li > a > i.fa,
-    .horizontalMenu-list > li > a > i.horizontal-icon {
-      font-family: FontAwesome !important;
-      font-style: normal !important;
-      font-weight: normal !important;
-      font-size: 13.5px !important;
-      line-height: 1 !important;
-      margin: 0 !important;
-      vertical-align: middle !important;
-    }
-    .horizontalMenu-list .sub-menu.two-columns {
-      min-width: 480px !important;
-      width: max-content !important;
-      padding: 10px 12px !important;
-      box-shadow: 0 10px 30px rgba(0,0,0,0.18) !important;
-      border-radius: 8px !important;
-      background: #ffffff !important;
-    }
-    .horizontalMenu-list .sub-menu.two-columns .two-col-container {
-      display: flex !important;
-      flex-direction: row !important;
-      gap: 14px !important;
-      width: 100% !important;
-    }
-    .horizontalMenu-list .sub-menu.two-columns .menu-col {
-      flex: 1 1 50% !important;
-      min-width: 220px !important;
-      list-style: none !important;
-      padding: 0 !important;
-      margin: 0 !important;
-    }
-    .horizontalMenu-list .sub-menu.two-columns .menu-col.col-divider {
-      border-left: 1px solid #e2e8f0 !important;
-      padding-left: 12px !important;
-    }
-    .horizontalMenu-list .sub-menu.two-columns .menu-col li {
-      display: block !important;
-      width: 100% !important;
-      margin: 0 !important;
-      list-style: none !important;
-    }
-    .horizontalMenu-list .sub-menu {
-      text-align: left !important;
-    }
-    .horizontalMenu-list .sub-menu li,
-    .horizontalMenu-list .sub-menu > li {
-      text-align: left !important;
-    }
-    .horizontalMenu-list .sub-menu li a,
-    .horizontalMenu-list .sub-menu a,
-    .horizontalMenu-list .sub-menu.two-columns .menu-col li a {
-      font-weight: 700 !important;
-      font-size: 13px !important;
-      color: #334155 !important;
-      letter-spacing: 0.1px !important;
-      display: block !important;
-      width: 100% !important;
-      text-align: left !important;
-      padding: 7px 12px !important;
-      white-space: nowrap !important;
-    }
-    .horizontalMenu-list .sub-menu li a:hover,
-    .horizontalMenu-list .sub-menu a:hover,
-    .horizontalMenu-list .sub-menu.two-columns .menu-col li a:hover {
-      font-weight: 700 !important;
-      color: #2563eb !important;
-      background: #eff6ff !important;
-      text-align: left !important;
-    }
-    .horizontalMenu-list .sub-menu li a.active,
-    .horizontalMenu-list .sub-menu a.active,
-    .horizontalMenu-list .sub-menu.two-columns .menu-col li a.active {
-      font-weight: 800 !important;
-      color: #2563eb !important;
-      background: #eff6ff !important;
-      text-align: left !important;
+      .horizontalMenu-list > li > a {
+        font-weight: 700 !important;
+        font-size: 13px !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        gap: 5px !important;
+      }
+      .horizontalMenu-list > li > a > i.menu-icon,
+      .horizontalMenu-list > li > a > i.fa,
+      .horizontalMenu-list > li > a > i.horizontal-icon {
+        font-family: FontAwesome !important;
+        font-style: normal !important;
+        font-weight: normal !important;
+        font-size: 13.5px !important;
+        line-height: 1 !important;
+        margin: 0 !important;
+        vertical-align: middle !important;
+      }
+      .horizontalMenu-list .sub-menu.two-columns {
+        min-width: 460px !important;
+        max-width: calc(100vw - 24px) !important;
+        width: max-content !important;
+        padding: 10px 12px !important;
+        box-shadow: 0 10px 30px rgba(0,0,0,0.18) !important;
+        border-radius: 8px !important;
+        background: #ffffff !important;
+      }
+      .horizontalMenu-list .sub-menu.two-columns .two-col-container {
+        display: flex !important;
+        flex-direction: row !important;
+        gap: 14px !important;
+        width: 100% !important;
+      }
+      .horizontalMenu-list .sub-menu.two-columns .menu-col {
+        flex: 1 1 50% !important;
+        min-width: 210px !important;
+        list-style: none !important;
+        padding: 0 !important;
+        margin: 0 !important;
+      }
+      .horizontalMenu-list .sub-menu.two-columns .menu-col.col-divider {
+        border-left: 1px solid #e2e8f0 !important;
+        padding-left: 12px !important;
+      }
+      .horizontalMenu-list .sub-menu.two-columns .menu-col li {
+        display: block !important;
+        width: 100% !important;
+        margin: 0 !important;
+        list-style: none !important;
+      }
+      .horizontalMenu-list .sub-menu {
+        text-align: left !important;
+      }
+      .horizontalMenu-list .sub-menu li,
+      .horizontalMenu-list .sub-menu > li {
+        text-align: left !important;
+      }
+      .horizontalMenu-list .sub-menu li a,
+      .horizontalMenu-list .sub-menu a,
+      .horizontalMenu-list .sub-menu.two-columns .menu-col li a {
+        font-weight: 700 !important;
+        font-size: 13px !important;
+        color: #334155 !important;
+        letter-spacing: 0.1px !important;
+        display: block !important;
+        width: 100% !important;
+        text-align: left !important;
+        padding: 7px 12px !important;
+        white-space: nowrap !important;
+      }
+      .horizontalMenu-list .sub-menu li a:hover,
+      .horizontalMenu-list .sub-menu a:hover,
+      .horizontalMenu-list .sub-menu.two-columns .menu-col li a:hover {
+        font-weight: 700 !important;
+        color: #2563eb !important;
+        background: #eff6ff !important;
+        text-align: left !important;
+      }
+      .horizontalMenu-list .sub-menu li a.active,
+      .horizontalMenu-list .sub-menu a.active,
+      .horizontalMenu-list .sub-menu.two-columns .menu-col li a.active {
+        font-weight: 800 !important;
+        color: #2563eb !important;
+        background: #eff6ff !important;
+        text-align: left !important;
+      }
     }
   </style>`;
 }
